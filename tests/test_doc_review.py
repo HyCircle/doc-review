@@ -1,0 +1,206 @@
+import json
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from doc_review import cli, server, store  # noqa: E402
+from doc_review.htmldiff import El, blocks, marked, parse  # noqa: E402
+
+DOC = """---
+title: Demo
+---
+
+First paragraph with some words here.
+
+- one item
+- two item
+
+```r
+x <- 1
+y <- 2
+```
+
+Last paragraph stays the same.
+"""
+
+
+def side(html, drop):
+    """Text of marked HTML after removing one side of the change."""
+    def walk(e):
+        kids = []
+        for k in e.kids:
+            if isinstance(k, El):
+                if k.tag == drop or drop in (k.attrs.get("class") or "").split():
+                    continue
+                k = walk(k)
+            kids.append(k)
+        return El(e.tag, e.attrs, kids)
+    return " ".join(walk(parse(html)).text().split())
+
+
+@pytest.mark.parametrize("a,b", [
+    ("<p>The old <code>f(x)</code> works well.</p>", "<p>The new <code>g(x)</code> works very well.</p>"),
+    ("<pre><code>a\nb\nc</code></pre>", "<pre><code>a\nB\nc\nd</code></pre>"),
+    ("<table><tbody><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></tbody></table>",
+     "<table><tbody><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>3</td></tr><tr><td>c</td><td>4</td></tr></tbody></table>"),
+    ("<ul><li>top<ul><li>in one</li></ul></li></ul>", "<ul><li>top<ul><li>in one</li><li>in two</li></ul></li></ul>"),
+    ("<blockquote><p>one two three</p></blockquote>", "<blockquote><p>one two four</p><p>more</p></blockquote>"),
+])
+def test_marks_hold_both_versions(a, b):
+    m = marked(blocks(a)[0], blocks(b)[0])
+    assert side(m, "ins") == side(a, "none")
+    assert side(m, "del") == side(b, "none")
+    assert side(m, "none") != side(b, "none")
+
+
+def test_document_html_cannot_run_code():
+    out = "".join(b.html() for b in blocks(
+        '<p onclick="x()">a<script>bad()</script><a href="javascript:x()">b</a><img src="data:text/html,x"></p><iframe src="x"></iframe>'))
+    assert not re.search(r"onclick|script|iframe|text/html", out)
+
+
+@pytest.fixture
+def doc(tmp_path):
+    (tmp_path / ".git").mkdir()
+    f = tmp_path / "docs" / "a.md"
+    f.parent.mkdir()
+    f.write_text(DOC)
+    cli.main(["round", str(f)])
+    return f
+
+
+def load(doc):
+    return json.loads(cli.state_path(doc).read_text())
+
+
+def run_round(doc, notes=None):
+    args = ["round", str(doc)]
+    if notes is not None:
+        n = doc.parent / "notes.json"
+        n.write_text(json.dumps(notes))
+        args += ["--notes", str(n)]
+    cli.main(args)
+
+
+def user(doc, op, **d):
+    with store.opened(cli.state_path(doc), write=True) as box:
+        server.act(box[0], op, d)
+
+
+def block(doc, text):
+    return next(b["id"] for b in load(doc)["blocks"] if text in store.block_text(b))
+
+
+def shown(doc):
+    return {store.norm(re.sub("<[^>]+>", "", b["marked"])): b["old"] for b in store.view(load(doc))["blocks"] if "marked" in b}
+
+
+def test_change_follows_its_comment(doc, capsys):
+    user(doc, "comment", block=block(doc, "First"), quote="some words", text="reword")
+    doc.write_text(DOC.replace("some words", "other words"))
+    run_round(doc, [{"thread": load(doc)["threads"][0]["id"], "reply": "done"}])
+    s = load(doc)
+    t = s["threads"][0]
+    assert s["round"] == 2 and [m["by"] for m in t["messages"]] == ["user", "agent"]
+    assert len(shown(doc)) == 1
+    user(doc, "resolve", thread=t["id"], resolved=True)
+    assert not shown(doc)
+    user(doc, "resolve", thread=t["id"], resolved=False)
+    assert len(shown(doc)) == 1
+    capsys.readouterr()
+    cli.main(["comments", str(doc)])
+    assert "reword" in capsys.readouterr().out
+
+
+def test_unexplained_change_is_refused_and_nothing_is_saved(doc, capsys):
+    before = cli.state_path(doc).read_text()
+    doc.write_text(DOC.replace("y <- 2", "y <- 3").replace("- two item\n", ""))
+    with pytest.raises(SystemExit):
+        run_round(doc)
+    assert "NOT COVERED" in capsys.readouterr().out
+    assert cli.state_path(doc).read_text() == before
+    run_round(doc, [{"text": "why", "covers": ["1-2"]}])
+    assert len(shown(doc)) == 2
+
+
+def test_every_covering_thread_must_close(doc):
+    doc.write_text(DOC.replace("some words", "other words"))
+    run_round(doc, [{"text": "why", "covers": [1]}])
+    b = block(doc, "First")
+    user(doc, "comment", block=b, quote="", text="not sure")
+    t1, t2 = load(doc)["threads"]
+    user(doc, "resolve", thread=t1["id"], resolved=True)
+    assert shown(doc)
+    user(doc, "resolve", thread=t2["id"], resolved=True)
+    assert not shown(doc)
+
+
+def test_leftover_and_accepted_changes_in_the_next_round(doc):
+    v2 = DOC.replace("some words", "other words").replace("- two item\n", "").replace("y <- 2", "y <- 3")
+    doc.write_text(v2)
+    run_round(doc, [{"text": "a", "covers": [1]}, {"text": "b", "covers": [2]}, {"text": "c", "covers": [3]}])
+    ta, tb, tc = load(doc)["threads"]
+    user(doc, "resolve", thread=tb["id"], resolved=True)
+    doc.write_text(v2.replace("other words", "plain words").replace("stays", "is"))
+    run_round(doc, [{"text": "d", "covers": [2]}])
+    got = shown(doc)
+    assert len(got) == 3
+    # Edited again: compared with the accepted text, and counted as new
+    assert any("some" in k and "plain" in k and "other" not in k and not old for k, old in got.items())
+    assert any("y <- 3" in k.replace("&lt;", "<") and old for k, old in got.items())
+    assert not any("two item" in store.block_text(b) for b in load(doc)["blocks"])
+
+
+def test_new_block_dropped_again_keeps_its_open_thread(doc):
+    doc.write_text(DOC + "\nA brand new ending.\n")
+    run_round(doc, [{"text": "added", "covers": [1]}])
+    doc.write_text(DOC)
+    run_round(doc)
+    s = load(doc)
+    assert not shown(doc)
+    assert s["threads"][0]["block"] == block(doc, "Last")
+
+
+def request(url, data=None, **headers):
+    r = urllib.request.Request(url, data and json.dumps(data).encode(), {"Content-Type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(r) as f:
+            return f.status, f.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def test_server_saves_comments_and_refuses_other_sites(doc):
+    d, slug = store.slug_for(doc)
+    srv = server.make(d, 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        body = {"block": block(doc, "First"), "quote": "words", "text": "hi"}
+        assert request(f"{base}/d/{slug}")[0] == 200
+        assert request(f"{base}/act/{slug}/comment", body)[0] == 200
+        assert load(doc)["threads"][0]["messages"][0]["text"] == "hi"
+        assert request(f"{base}/act/{slug}/comment", body, Origin="http://evil.example")[0] == 403
+        assert request(f"{base}/state/{slug}", Host="evil.example")[0] == 403
+        assert request(f"{base}/act/{slug}/comment", {**body, "text": " "})[0] == 400
+        assert request(f"{base}/state/..%2F..")[0] == 404
+        assert len(load(doc)["threads"]) == 1
+    finally:
+        srv.shutdown()
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="needs R")
+def test_rmd_is_knitted(tmp_path):
+    f = tmp_path / "a.Rmd"
+    f.write_text("---\ntitle: T\n---\n\nMath $x^2$.\n\n```{r}\nz + 1\nplot(1)\n```\n")
+    cli.main(["round", str(f), "--setup", "z <- 41"])
+    html = "".join(b["html"] for b in load(f)["blocks"])
+    assert "42" in html and "<math" in html and "data:image/png;base64" in html

@@ -1,0 +1,217 @@
+"""Review state of one document: blocks, comment threads and rounds."""
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .htmldiff import align, blocks, key, marked, norm, parse
+
+
+def root_for(doc):
+    """Reviews live in the project, in a directory that git ignores."""
+    doc = Path(doc).resolve()
+    top = next((p for p in doc.parents if (p / ".git").exists()), doc.parent)
+    d = top / ".workflow" / "review" if (top / ".workflow").is_dir() else top / ".doc-review"
+    return top, d
+
+
+def slug_for(doc):
+    top, d = root_for(doc)
+    rel = str(Path(doc).resolve().relative_to(top))
+    return d, re.sub(r"[^\w.-]+", "__", rel).lstrip("._")
+
+
+@contextmanager
+def opened(path, write=False):
+    path = Path(path)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        box = [state]
+        yield box
+        if write:
+            save(path, box[0])
+
+
+def save(path, state):
+    state["version"] = state.get("version", 0) + 1
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def new_id(state, prefix):
+    state["next"] = state.get("next", 0) + 1
+    return f"{prefix}{state['next']}"
+
+
+def now():
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def el(html):
+    return parse(html).kids[0]
+
+
+def covering(state, bid):
+    return [t for t in state["threads"] if bid in t["covers"]]
+
+
+def changed(b):
+    return b["html"] is None or b["base"] is None or key(el(b["html"])) != key(el(b["base"]))
+
+
+def pending(state, b):
+    """A change is accepted once every thread that covers it is resolved."""
+    return changed(b) and not all(t["resolved"] for t in covering(state, b["id"]))
+
+
+def commit(state):
+    """Take accepted changes as the new baseline."""
+    keep = []
+    for b in state["blocks"]:
+        if changed(b) and not pending(state, b):
+            for t in state["threads"]:
+                t["covers"] = [c for c in t["covers"] if c != b["id"]]
+            if b["html"] is None:
+                continue
+            b["base"] = b["html"]
+        keep.append(b)
+    state["blocks"] = keep
+
+
+def first_round(doc, html, setup):
+    s = {"doc": str(Path(doc).resolve()), "setup": setup, "round": 1, "threads": [], "blocks": []}
+    for x in blocks(html):
+        s["blocks"].append({"id": new_id(s, "b"), "html": x.html(), "base": x.html(), "round": 1})
+    return s
+
+
+def next_round(state, html):
+    """Merge a new rendering. Returns the blocks that changed in this round."""
+    commit(state)
+    new = blocks(html)
+    live = [b for b in state["blocks"] if b["html"] is not None]
+    pairs = align([el(b["html"]) for b in live], new)
+    n = state["round"] + 1
+    out, touched, rest = [], [], iter(state["blocks"])
+
+    def dead_until(target):
+        for b in rest:
+            if b is target:
+                return
+            out.append(b)
+    for i, j in pairs:
+        b = live[i] if i is not None else None
+        if b is not None:
+            dead_until(b)
+        if b is None:
+            b = {"id": new_id(state, "b"), "html": new[j].html(), "base": None, "round": n}
+            touched.append(b)
+        elif j is None:
+            if b["base"] is None:
+                _move_threads(state, b["id"], out)
+                continue
+            b.update(html=None, round=n)
+            touched.append(b)
+        else:
+            same = key(el(b["html"])) == key(new[j])
+            b["html"] = new[j].html()
+            if not same:
+                b["round"] = n
+                if changed(b):
+                    touched.append(b)
+        out.append(b)
+    out += rest
+    state["blocks"] = out
+    live_ids = {b["id"] for b in out if changed(b)}
+    for t in state["threads"]:
+        t["covers"] = [c for c in t["covers"] if c in live_ids]
+    if touched:
+        state["round"] = n
+    for b in touched:
+        for t in state["threads"]:
+            if t["block"] == b["id"] and not t["resolved"] and b["id"] not in t["covers"]:
+                t["covers"].append(b["id"])
+    return touched
+
+
+def _move_threads(state, bid, before):
+    for t in state["threads"]:
+        t["covers"] = [c for c in t["covers"] if c != bid]
+        if t["block"] == bid:
+            t["block"] = before[-1]["id"] if before else None
+
+
+def add_thread(state, by, text, block, quote="", covers=()):
+    t = {"id": new_id(state, "t"), "block": block, "quote": quote, "round": state["round"], "resolved": False,
+         "covers": list(covers), "messages": [{"by": by, "text": text, "at": now()}]}
+    state["threads"].append(t)
+    return t
+
+
+def thread(state, tid):
+    for t in state["threads"]:
+        if t["id"] == tid:
+            return t
+    raise KeyError(tid)
+
+
+def block_text(b):
+    return norm(el(b["html"] or b["base"]).text())
+
+
+def apply_notes(state, notes, touched):
+    """Attach the agent's replies and notes. `covers` holds numbers from the printed list."""
+    def pick(items):
+        ids = []
+        for c in items:
+            m = re.fullmatch(r"(\d+)(?:-(\d+))?", str(c))
+            lo, hi = (int(m[1]), int(m[2] or m[1])) if m else (0, 0)
+            if not 1 <= lo <= hi <= len(touched):
+                sys.exit(f"covers: {c!r} is not in the list of changes 1-{len(touched)}")
+            ids += [b["id"] for b in touched[lo - 1:hi]]
+        return ids
+    for n in notes:
+        covers = pick(n.get("covers", []))
+        if "thread" in n:
+            try:
+                t = thread(state, n["thread"])
+            except KeyError:
+                sys.exit(f"no such thread: {n['thread']}")
+            if t["resolved"]:
+                sys.exit(f"thread {t['id']} is already resolved")
+            t["covers"] += [c for c in covers if c not in t["covers"]]
+            if n.get("reply"):
+                t["messages"].append({"by": "agent", "text": n["reply"], "at": now()})
+        else:
+            at, block = n.get("at", ""), covers[0] if covers else None
+            if at:
+                hits = [b for b in state["blocks"] if b["html"] is not None and norm(at) in block_text(b)]
+                if len(hits) != 1:
+                    sys.exit(f"'at' must match exactly one block, found {len(hits)}: {at!r}")
+                block = hits[0]["id"]
+            if not block:
+                sys.exit(f"a note needs 'at' or 'covers': {n['text'][:60]!r}")
+            add_thread(state, "agent", n["text"], block, norm(at), covers)
+    return [b for b in touched if not any(not t["resolved"] for t in covering(state, b["id"]))]
+
+
+def view(state):
+    """What the page needs. Accepted changes are shown clean."""
+    out = []
+    for b in state["blocks"]:
+        p = pending(state, b)
+        if b["html"] is None and not p:
+            continue
+        v = {"id": b["id"], "html": b["html"]}
+        if p:
+            v["marked"] = marked(b["base"] and el(b["base"]), b["html"] and el(b["html"]))
+            v["old"] = b["round"] < state["round"]
+        out.append(v)
+    return {"name": Path(state["doc"]).name, "round": state["round"], "version": state["version"],
+            "blocks": out, "threads": state["threads"]}

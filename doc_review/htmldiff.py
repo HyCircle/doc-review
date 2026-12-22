@@ -1,0 +1,283 @@
+"""Split rendered HTML into blocks, align two versions and mark the changes."""
+import difflib
+import re
+from html import escape
+from html.parser import HTMLParser
+
+VOID = set("area base br col embed hr img input link meta source track wbr".split())
+DROP = set("script style iframe object embed link meta base form title".split())
+BLOCK = set("p div ul ol li table thead tbody tfoot tr td th blockquote pre dl dt dd h1 h2 h3 h4 h5 h6 "
+            "figure figcaption section details summary hr".split())
+FLAT = {"div", "section", "article", "main", "header", "html", "body"}
+HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+class El:
+    def __init__(self, tag, attrs=(), kids=()):
+        self.tag, self.attrs, self.kids = tag, dict(attrs), list(kids)
+
+    def html(self):
+        a = "".join(f' {k}="{escape(v or "")}"' for k, v in self.attrs.items())
+        return f"<{self.tag}{a}>" + ("" if self.tag in VOID else inner(self.kids) + f"</{self.tag}>")
+
+    def text(self):
+        if self.tag == "annotation":
+            return ""
+        return "".join(k if isinstance(k, str) else k.text() for k in self.kids)
+
+    def find(self, tag):
+        for k in self.kids:
+            if isinstance(k, El):
+                hit = k if k.tag == tag else k.find(tag)
+                if hit:
+                    return hit
+
+    def with_class(self, name):
+        a = dict(self.attrs)
+        a["class"] = (a.get("class", "") + " " + name).strip()
+        return El(self.tag, a, self.kids)
+
+
+def inner(kids):
+    return "".join(escape(k, quote=False) if isinstance(k, str) else k.html() for k in kids)
+
+
+class _Parser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = El("body")
+        self.stack, self.skip = [self.root], None
+
+    def handle_starttag(self, tag, attrs):
+        if self.skip:
+            return
+        if tag in DROP:
+            self.skip = None if tag in VOID else tag
+            return
+        el = El(tag, [(k, v) for k, v in attrs if _safe(tag, k, v or "")])
+        self.stack[-1].kids.append(el)
+        if tag not in VOID:
+            self.stack.append(el)
+
+    def handle_startendtag(self, tag, attrs):
+        n = len(self.stack)
+        self.handle_starttag(tag, attrs)
+        del self.stack[max(n, 1):]
+        self.skip = None if self.skip == tag else self.skip
+
+    def handle_endtag(self, tag):
+        if self.skip:
+            self.skip = None if tag == self.skip else self.skip
+            return
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.stack[-1].kids.append(data)
+
+
+def _safe(tag, name, value):
+    if name.startswith("on") or name in ("style", "srcdoc") or (name == "id" and tag not in HEAD):
+        return False
+    if name in ("href", "src"):
+        scheme = re.match(r"\s*([a-z][a-z0-9+.-]*):", value, re.I)
+        return not scheme or scheme[1].lower() in ("http", "https", "mailto") or value.startswith("data:image/")
+    return True
+
+
+def parse(html):
+    p = _Parser()
+    p.feed(html)
+    p.close()
+    return p.root
+
+
+def is_code(el):
+    return el.tag == "pre" or "sourceCode" in (el.attrs.get("class") or "").split() and el.tag == "div"
+
+
+def blocks(html):
+    """The page as a flat list of elements that can each carry a comment."""
+    out = []
+
+    def walk(el):
+        run = []
+
+        def flush():
+            if "".join(k if isinstance(k, str) else k.html() for k in run).strip():
+                out.append(El("p", kids=run[:]))
+            run.clear()
+        for k in el.kids:
+            if isinstance(k, str) or k.tag not in BLOCK | FLAT:
+                run.append(k)
+                continue
+            flush()
+            if k.tag in FLAT and not is_code(k):
+                walk(k)
+            elif k.tag in ("ul", "ol"):
+                n = int(k.attrs.get("start") or 1)
+                for li in (x for x in k.kids if isinstance(x, El)):
+                    a = dict(k.attrs, start=str(n)) if k.tag == "ol" else k.attrs
+                    out.append(El(k.tag, a, [li]))
+                    n += 1
+            else:
+                out.append(_strip_line_anchors(k) if is_code(k) else k)
+        flush()
+    walk(parse(html))
+    return out
+
+
+def _strip_line_anchors(el):
+    kids = [_strip_line_anchors(k) if isinstance(k, El) else k for k in el.kids
+            if isinstance(k, str) or not (k.tag == "a" and re.match(r"#cb\d+-\d+$", k.attrs.get("href") or ""))]
+    return El(el.tag, el.attrs, kids)
+
+
+def norm(s):
+    return " ".join(s.split())
+
+
+def key(el):
+    """Equal keys mean no visible change. List numbers and heading ids do not count."""
+    return norm(re.sub(r'(<ol[^>]*?) start="\d+"|(<h\d[^>]*?) id="[^"]*"', r"\1\2", el.html()))
+
+
+def kind(el):
+    return "code" if is_code(el) else "head" if el.tag in HEAD else el.tag
+
+
+def similarity(a, b):
+    if kind(a) != kind(b):
+        return 0
+    if key(a) == key(b):
+        return 1
+    r = difflib.SequenceMatcher(None, a.text().split(), b.text().split(), autojunk=False).ratio()
+    return r if r >= .5 else 0
+
+
+def align(old, new):
+    """Pairs (i, j) in reading order. None on one side is an insertion or a deletion."""
+    out = []
+    ka, kb = [key(x) for x in old], [key(x) for x in new]
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
+        if op == "equal":
+            out += zip(range(i1, i2), range(j1, j2))
+        else:
+            out += _align_gap(old, new, i1, i2, j1, j2)
+    return out
+
+
+def _align_gap(old, new, i1, i2, j1, j2):
+    n, m = i2 - i1, j2 - j1
+    sim = [[similarity(old[i1 + i], new[j1 + j]) for j in range(m)] for i in range(n)]
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            pair = best[i + 1][j + 1] + sim[i][j] if sim[i][j] else 0
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], pair)
+    out, i, j = [], 0, 0
+    while i < n or j < m:
+        if i < n and j < m and sim[i][j] and best[i][j] == best[i + 1][j + 1] + sim[i][j]:
+            out.append((i1 + i, j1 + j))
+            i, j = i + 1, j + 1
+        elif i < n and (j == m or best[i][j] == best[i + 1][j]):
+            out.append((i1 + i, None))
+            i += 1
+        else:
+            out.append((None, j1 + j))
+            j += 1
+    return out
+
+
+def marked(a, b):
+    """HTML of b with what changed since a. Either side may be None."""
+    if a is None:
+        return b.with_class("ins").html()
+    if b is None:
+        return a.with_class("del").html()
+    if is_code(a):
+        return _marked_code(a, b)
+    if a.tag != b.tag:
+        return a.with_class("del").html() + b.with_class("ins").html()
+    ua, ub = _units(a.kids), _units(b.kids)
+    if all(u.tag == "run" for u in ua + ub):
+        body = _marked_inline(a.kids, b.kids)
+    else:
+        body = "".join(_marked_unit(ua[i] if i is not None else None, ub[j] if j is not None else None)
+                       for i, j in align(ua, ub))
+    shell = El(b.tag, b.attrs).html()
+    return shell[:shell.rindex("</")] + body + f"</{b.tag}>"
+
+
+def _units(kids):
+    out = []
+    for k in kids:
+        if isinstance(k, El) and k.tag in BLOCK:
+            out.append(k)
+        elif out and out[-1].tag == "run":
+            out[-1].kids.append(k)
+        else:
+            out.append(El("run", kids=[k]))
+    return [u for u in out if u.tag != "run" or u.html() != "<run></run>" and inner(u.kids).strip()]
+
+
+def _marked_unit(a, b):
+    run = (a or b).tag == "run"
+    if not run:
+        return b.html() if a and b and key(a) == key(b) else marked(a, b)
+    return _marked_inline(a.kids if a else [], b.kids if b else [])
+
+
+def _tokens(kids):
+    out = []
+    for k in kids:
+        if isinstance(k, str):
+            out += [" " if t.isspace() else escape(t, quote=False) for t in re.findall(r"\s+|\S+", k)]
+        else:
+            out.append(k.html())
+    return out
+
+
+def _marked_inline(a, b):
+    return _join(_tokens(a), _tokens(b), blank=lambda run: not "".join(run).strip())
+
+
+def _join(a, b, blank=lambda run: False, cls=""):
+    ops = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        same = op == "equal" and not (ops and blank(a[i1:i2]) and i2 < len(a) and j2 < len(b))
+        if ops and not same and not ops[-1][0]:
+            ops[-1][1].extend(a[i1:i2])
+            ops[-1][2].extend(b[j1:j2])
+        else:
+            ops.append((same, a[i1:i2], b[j1:j2]))
+    out = []
+    for same, x, y in ops:
+        if same:
+            out.append("".join(y))
+        else:
+            out += [f"<{t}{cls}>{''.join(v)}</{t}>" for t, v in (("del", x), ("ins", y)) if v]
+    return "".join(out)
+
+
+def _lines(el):
+    lines = [""]
+    for k in (el.find("code") or el).kids:
+        parts = k.split("\n") if isinstance(k, str) else [k]
+        for n, p in enumerate(parts):
+            if n:
+                lines.append("")
+            lines[-1] += escape(p, quote=False) if isinstance(p, str) else p.html()
+    while lines and not lines[-1]:
+        lines.pop()
+    return [f'<span class="line">{x}\n</span>' for x in lines]
+
+
+def _marked_code(a, b):
+    attrs = (b.find("code") or b).attrs
+    body = _join(_lines(a), _lines(b), cls=' class="lines"')
+    return El("pre", b.attrs if b.tag == "pre" else (b.find("pre") or b).attrs).html().replace(
+        "</pre>", El("code", attrs).html().replace("</code>", body + "</code></pre>"))
