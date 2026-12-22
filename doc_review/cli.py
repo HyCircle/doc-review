@@ -66,8 +66,12 @@ def cmd_comments(a):
     text = {b["id"]: store.block_text(b) for b in s["blocks"]}
     shown = [t for t in s["threads"] if a.all or not t["resolved"]]
     for t in shown:
-        where = f'"{t["quote"]}" in: ' if t["quote"] else ""
-        print(f"{t['id']}{' (resolved)' if t['resolved'] else ''} {where}{clip(text.get(t['block'], '(removed)'), 160)}")
+        where = clip(text.get(t["block"], "(removed)"), 160)
+        if "before" in t or "after" in t:
+            where = f"…{t.get('before', '')}[[{t['quote']}]]{t.get('after', '')}… in: {clip(where, 60)}"
+        elif t["quote"]:
+            where = f'"{t["quote"]}" in: {where}'
+        print(f"{t['id']}{' (resolved)' if t['resolved'] else ''} {where}")
         for m in t["messages"]:
             print(f"  {m['by']}: {m['text']}")
     left = sum(store.pending(s, b) for b in s["blocks"])

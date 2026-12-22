@@ -1,6 +1,8 @@
 'use strict';
-const $ = id => document.getElementById(id), name = location.pathname.split('/')[2];
-const hidden = new Set(), drafts = {};
+// Looked up before the document is drawn, so its ids cannot shadow the page's own
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]));
+const $ = id => ui[id], name = location.pathname.split('/')[2];
+const hidden = new Set(), drafts = {}, home = {};
 let S = null, active = null, draft = null, picked = null, at = -1;
 
 function make(tag, cls, text) {
@@ -45,19 +47,21 @@ function fill(box, b) {
   const body = box.querySelector('.body');
   // Block HTML is cleaned on the server, and the page policy blocks inline scripts
   body.innerHTML = on ? b.marked : b.html ?? '';
+  body.querySelectorAll('[id]').forEach(e => { e.id = 'doc-' + e.id; });
+  body.querySelectorAll('a[href^="#"]').forEach(e => { e.setAttribute('href', '#doc-' + e.getAttribute('href').slice(1)); });
   body.hidden = !on && b.html === null;
   box.querySelectorAll('.fold,.left').forEach(e => e.remove());
   if (b.marked) box.append(button(on ? '收起标记' : b.html === null ? '展开标记（此处已删去一段）' : '展开标记', () => {
     hidden.has(b.id) ? hidden.delete(b.id) : hidden.add(b.id);
     fill(box, b); drawBar(); light(); place();
-  }, 'fold'));
+  }, on ? 'fold on' : 'fold'));
   if (b.old) box.append(make('span', 'left', '以前遗留'));
 }
 function drawDoc() {
   $('doc').replaceChildren(...S.blocks.map(b => {
     const box = make('section', 'block');
     box.dataset.id = b.id;
-    const plus = button('+', () => start(b.id, ''), 'plus');
+    const plus = button('+', () => start(b.id, {quote: ''}), 'plus');
     plus.title = '评论这一段';
     box.append(plus, make('div', 'body'));
     fill(box, b);
@@ -67,14 +71,24 @@ function drawDoc() {
 }
 const boxOf = id => document.querySelector(`.block[data-id="${CSS.escape(id ?? '')}"]`);
 
-function start(block, quote) {
+function start(block, anchor) {
   if (draft && drafts.new?.trim()) { say('还有一条没发出的评论。'); return; }
-  draft = {block, quote}; active = 'new'; $('add').hidden = true;
-  drawCards();
-  document.querySelector('.card.active textarea')?.focus();
+  draft = {block, ...anchor}; active = 'new'; $('add').hidden = true;
+  drawCards(); write();
+}
+// The card may sit off screen: move only as far as needed to show it
+function write() {
+  const c = document.querySelector('.card.active');
+  c?.querySelector('textarea')?.focus({preventScroll: true});
+  c?.scrollIntoView({block: 'nearest'});
+}
+function activate(id) {
+  if (active === id) return false;
+  active = id; light(); place();
+  return true;
 }
 function box(key, placeholder, label, fn, value) {
-  const f = make('div'), t = make('textarea'), row = make('div', 'row');
+  const f = make('div', 'reply'), t = make('textarea'), row = make('div', 'row');
   t.placeholder = placeholder; t.value = drafts[key] ?? value ?? '';
   t.setAttribute('aria-label', placeholder);
   const go = async () => {
@@ -89,9 +103,40 @@ function box(key, placeholder, label, fn, value) {
   return [f, row];
 }
 let editing = null;
+// One comment can explain changes in several places. Its card stands at one of
+// them, and a stub at each of the others brings it there. Changes in a row
+// count as one place.
+function places(t) {
+  const own = S.blocks.findIndex(b => b.id === t.block), runs = [];
+  if (!t.resolved) S.blocks.forEach((b, i) => {
+    if (!b.marked || !t.covers.includes(b.id)) return;
+    if (runs.at(-1)?.at(-1) === i - 1) runs.at(-1).push(i); else runs.push([i]);
+  });
+  if (own >= 0 && !runs.some(r => r.includes(own))) runs.push([own]);
+  const moved = S.blocks.findIndex(b => b.id === home[t.id]);
+  return runs.map(r => r.includes(moved) ? moved : r.includes(own) ? own : r[0])
+    .sort((a, b) => a - b).map(i => S.blocks[i].id);
+}
+function spot(t) {
+  const all = places(t);
+  return [home[t.id], t.block].find(b => all.includes(b)) ?? all[0];
+}
+function bring(t, block) { home[t.id] = block; active = t.id; drawCards(); }
+function stub(t, block, label) {
+  const c = make('div', 'card stub'), m = t.messages.findLast(m => m.by === 'agent') ?? t.messages[0];
+  c.dataset.t = ''; c.dataset.b = block;
+  c.append(make('span', 'when', `同一条评论 ${label} `), m.text);
+  c.addEventListener('click', () => bring(t, block));
+  return c;
+}
 function card(t) {
   const c = make('div', 'card' + (t.resolved ? ' closed' : ''));
-  c.dataset.t = t.id; c.dataset.b = t.block ?? '';
+  const all = places(t), here = all.indexOf(spot(t));
+  c.dataset.t = t.id; c.dataset.b = spot(t) ?? '';
+  if (spot(t) !== t.block) c.dataset.away = 1;
+  c.append(button(t.resolved ? '重新打开' : t.covers.length ? '关闭并接受改动' : '关闭', async () => {
+    if (await send('resolve', {thread: t.id, resolved: !t.resolved})) { drawDoc(); drawCards(); }
+  }, 'flip'));
   if (t.quote) c.append(make('p', 'q', t.quote));
   t.messages.forEach((m, i) => {
     const d = make('div', m.by), key = `${t.id}:${i}`;
@@ -104,18 +149,20 @@ function card(t) {
     }
     c.append(d);
   });
-  const flip = button(t.resolved ? '重新打开' : t.covers.length ? '关闭并接受改动' : '关闭', async () => {
-    if (await send('resolve', {thread: t.id, resolved: !t.resolved})) { drawDoc(); drawCards(); }
-  });
-  if (t.resolved) c.append(flip);
-  else { const [f, row] = box(t.id, '回复', '回复', v => send('reply', {thread: t.id, text: v})); row.append(flip); c.append(f); }
-  c.addEventListener('click', () => { if (active !== t.id) { active = t.id; light(); place(); } });
+  if (all.length > 1) c.append(button(`第 ${here + 1}/${all.length} 处 · 看下一处`, () => {
+    bring(t, all[(here + 1) % all.length]);
+    boxOf(spot(t)).scrollIntoView({block: 'center'});
+  }, 'hop'));
+  if (!t.resolved) c.append(box(t.id, '回复', '回复', v => send('reply', {thread: t.id, text: v}))[0]);
+  c.addEventListener('click', () => { if (getSelection().isCollapsed && activate(t.id)) write(); });
   return c;
 }
 function drawCards() {
   const order = new Map(S.blocks.map((b, i) => [b.id, i]));
   const list = S.threads.filter(t => !t.resolved || $('done').checked)
-    .sort((a, b) => (order.get(a.block) ?? -1) - (order.get(b.block) ?? -1)).map(card);
+    .flatMap(t => places(t).map((b, i, all) => b === spot(t) ? card(t) : stub(t, b, `${i + 1}/${all.length}`))
+      .concat(places(t).length ? [] : card(t)))
+    .sort((a, b) => (order.get(a.dataset.b) ?? -1) - (order.get(b.dataset.b) ?? -1));
   if (draft) {
     const c = make('div', 'card'); c.dataset.t = 'new'; c.dataset.b = draft.block;
     if (draft.quote) c.append(make('p', 'q', draft.quote));
@@ -128,32 +175,62 @@ function drawCards() {
   drawBar(); light(); place();
 }
 
-// Quotes are found again by their text, so they survive edits elsewhere
-function find(el, quote) {
+// Visible text with single spaces, and the text node and offset of each character
+function letters(el, skip = 'annotation') {
   const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), map = [];
   let s = '';
   for (let n; (n = w.nextNode());) {
-    if (n.parentElement.closest('annotation')) continue;
+    if (n.parentElement.closest(skip)) continue;
     for (let i = 0; i < n.data.length; i++) {
       const sp = /\s/.test(n.data[i]);
       if (sp && s.endsWith(' ')) continue;
       s += sp ? ' ' : n.data[i]; map.push([n, i]);
     }
   }
-  const i = s.indexOf(quote);
-  if (i < 0 || !quote) return null;
-  const r = document.createRange(), [a, x] = map[i], [b, y] = map[i + quote.length - 1];
+  return [s, map];
+}
+function anchor(el, range) {
+  const [s, map] = letters(el);
+  const hit = map.map(([n, i]) => range.comparePoint(n, i) === 0 && range.comparePoint(n, i + 1) === 0);
+  let a = hit.indexOf(true), b = hit.lastIndexOf(true) + 1;
+  while (a < b && s[a] === ' ') a++;
+  while (b > a && s[b - 1] === ' ') b--;
+  return a < 0 || a === b ? null : {quote: s.slice(a, b), before: s.slice(Math.max(a - 40, 0), a), after: s.slice(b, b + 40), at: a};
+}
+// Quotes are found again by their text, so they survive edits elsewhere.
+// An edit inside the quote splits it, so the text is also searched as it was
+// before the change and as it is after.
+function find(el, t) {
+  const hits = ['annotation', 'annotation,ins,.ins', 'annotation,del,.del'].map(skip => match(letters(el, skip), t));
+  return hits.filter(Boolean).sort((a, b) => b.score - a.score || a.far - b.far)[0]?.range ?? null;
+}
+// The match with the most similar surroundings wins, then the nearest one.
+// Unless half of the remembered text agrees, the words are gone.
+function match([s, map], {quote, before = '', after = '', at = 0}) {
+  if (!quote) return null;
+  let best = null;
+  for (let k = s.indexOf(quote); k >= 0; k = s.indexOf(quote, k + 1)) {
+    let p = 0, q = 0;
+    while (p < before.length && s[k - 1 - p] === before.at(-1 - p)) p++;
+    while (q < after.length && s[k + quote.length + q] === after[q]) q++;
+    const hit = {k, score: p + q, far: Math.abs(k - at)};
+    if (!best || hit.score > best.score || hit.score === best.score && hit.far < best.far) best = hit;
+  }
+  if (!best || 2 * (best.score + quote.length) < before.length + quote.length + after.length) return null;
+  const r = document.createRange(), [a, x] = map[best.k], [b, y] = map[best.k + quote.length - 1];
   r.setStart(a, x); r.setEnd(b, y + 1);
-  return r;
+  return {...best, range: r};
 }
 let ranges = {};
 function light() {
   ranges = {};
   const all = [], act = [];
-  document.querySelectorAll('.whole').forEach(e => e.classList.remove('whole', 'on'));
+  document.querySelectorAll('.whole,.linked').forEach(e => e.classList.remove('whole', 'on', 'linked'));
+  S.threads.find(t => t.id === active && !t.resolved)?.covers.forEach(id => boxOf(id)?.classList.add('linked'));
   for (const c of $('cards').children) {
+    if (!c.dataset.t) continue;
     const id = c.dataset.t, t = id === 'new' ? draft : S.threads.find(t => t.id === id), b = boxOf(t.block);
-    const r = b && t.quote ? find(b.querySelector('.body'), t.quote) : null;
+    const r = b && t.quote ? find(b.querySelector('.body'), t) : null;
     if (r) { ranges[id] = r; (id === active ? act : all).push(r); }
     c.classList.toggle('active', id === active);
     if (b && !t.quote) { b.classList.add('whole'); if (id === active) b.classList.add('on'); }
@@ -168,7 +245,7 @@ function place() {
   if (matchMedia('(max-width:1000px)').matches) return;
   const top0 = $('cards').getBoundingClientRect().top;
   const want = cards.map(c => {
-    const y = (ranges[c.dataset.t] ?? boxOf(c.dataset.b))?.getBoundingClientRect().top;
+    const y = (c.dataset.away ? boxOf(c.dataset.b) : ranges[c.dataset.t] ?? boxOf(c.dataset.b))?.getBoundingClientRect().top;
     return y === undefined ? 0 : y - top0;
   });
   const idx = cards.map((_, i) => i).sort((a, b) => want[a] - want[b] || a - b);
@@ -190,21 +267,33 @@ document.addEventListener('selectionchange', () => {
   if (!b) { $('add').hidden = true; return; }
   const r = a.cloneRange();
   if (!b.contains(r.endContainer)) r.setEnd(b, b.childNodes.length);
-  const text = r.toString().replace(/\s+/g, ' ').trim();
-  if (!text) { $('add').hidden = true; return; }
-  picked = {block: b.parentElement.dataset.id, quote: text};
+  if (!r.toString().trim()) { $('add').hidden = true; return; }
+  picked = {body: b, range: r};
   const q = r.getBoundingClientRect();
   $('add').hidden = false;
   $('add').style.left = scrollX + q.left + 'px';
   $('add').style.top = scrollY + q.bottom + 6 + 'px';
 });
 $('add').addEventListener('mousedown', e => e.preventDefault());
-$('add').addEventListener('click', () => { start(picked.block, picked.quote); getSelection().removeAllRanges(); });
+$('add').addEventListener('click', () => {
+  const a = anchor(picked.body, picked.range);
+  // Clearing the selection later would take the caret out of the new text box
+  getSelection().removeAllRanges();
+  if (a) start(picked.body.parentElement.dataset.id, a);
+});
 $('doc').addEventListener('click', e => {
   if (!getSelection().isCollapsed) return;
-  const hit = Object.entries(ranges).find(([, r]) => [...r.getClientRects()].some(q =>
+  const change = e.target.closest('.block.pend')?.dataset.id;
+  const hit = Object.entries(ranges).find(([id, r]) => !(change && S.threads.find(t => t.id === id)?.resolved) && [...r.getClientRects()].some(q =>
     e.clientX >= q.left && e.clientX <= q.right && e.clientY >= q.top && e.clientY <= q.bottom));
-  if (hit) { active = hit[0]; light(); place(); }
+  if (!hit) {
+    // A click on a change calls its comment here, and further clicks go through them
+    const all = S.threads.filter(t => !t.resolved && t.covers.includes(change));
+    if (all.length) bring(all[(all.findIndex(t => t.id === active) + 1) % all.length], change);
+    return;
+  }
+  const t = S.threads.find(t => t.id === hit[0]);
+  if (t && spot(t) !== t.block) bring(t, t.block); else activate(hit[0]);
 });
 $('next').addEventListener('click', () => {
   const p = pend(); at = (at + 1) % p.length;

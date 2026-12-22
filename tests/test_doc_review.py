@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from doc_review import cli, server, store  # noqa: E402
-from doc_review.htmldiff import El, blocks, marked, parse  # noqa: E402
+from doc_review.htmldiff import El, align, blocks, marked, parse  # noqa: E402
 
 DOC = """---
 title: Demo
@@ -61,10 +61,34 @@ def test_marks_hold_both_versions(a, b):
     assert side(m, "none") != side(b, "none")
 
 
+def test_help_page_entries_are_separate_blocks():
+    page = ('<table role = "presentation"><tr><td>a</td><td><p>{}</p></td></tr><tr><td>b</td><td>two</td></tr></table>'
+            "<dl><dt>x</dt><dd>one</dd><dt>y</dt><dd>two</dd></dl><table><tr><td>1</td></tr><tr><td>2</td></tr></table>")
+    old, new = blocks(page.format("first words here")), blocks(page.format("all of it rewritten"))
+    assert [b.text() for b in old] == ["afirst words here", "btwo", "xone", "ytwo", "12"]
+    # A rewritten entry is still the same entry
+    assert align(old, new) == [(i, i) for i in range(5)]
+    row = '<table role="presentation"><tr><td>{}</td><td>{}</td></tr></table>'
+    text = "a frame that holds the variables of the model"
+    old, new = blocks(row.format("data", text)), blocks(row.format("newdata", text) + row.format("data", "rewritten"))
+    assert align(old, new) == [(None, 0), (0, 1)]
+
+
+def test_rewritten_cell_stays_in_its_column():
+    row = "<table><tbody><tr><td>a name of iter </td><td><p>{}</p></td></tr></tbody></table>"
+    m = marked(blocks(row.format("one two three"))[0], blocks(row.format("four five six"))[0])
+    assert m.count("<td") == 2 and side(m, "del") == "a name of iter four five six"
+
+
 def test_document_html_cannot_run_code():
     out = "".join(b.html() for b in blocks(
         '<p onclick="x()">a<script>bad()</script><a href="javascript:x()">b</a><img src="data:text/html,x"></p><iframe src="x"></iframe>'))
     assert not re.search(r"onclick|script|iframe|text/html", out)
+
+
+def test_link_targets_survive_flattening():
+    out = blocks('<p><a href="#s">go</a></p><section id="s"><p>first</p><p>second</p></section>')
+    assert [b.attrs.get("id") for b in out] == [None, "s", None]
 
 
 @pytest.fixture
@@ -118,6 +142,13 @@ def test_change_follows_its_comment(doc, capsys):
     capsys.readouterr()
     cli.main(["comments", str(doc)])
     assert "reword" in capsys.readouterr().out
+
+
+def test_repeated_words_keep_their_place(doc, capsys):
+    user(doc, "comment", block=block(doc, "First"), quote="some", text="which one", before="paragraph with ", after=" words here.")
+    capsys.readouterr()
+    cli.main(["comments", str(doc)])
+    assert "paragraph with [[some]] words here." in capsys.readouterr().out
 
 
 def test_unexplained_change_is_refused_and_nothing_is_saved(doc, capsys):

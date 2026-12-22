@@ -80,7 +80,7 @@ class _Parser(HTMLParser):
 
 
 def _safe(tag, name, value):
-    if name.startswith("on") or name in ("style", "srcdoc") or (name == "id" and tag not in HEAD):
+    if name.startswith("on") or name in ("style", "srcdoc"):
         return False
     if name in ("href", "src"):
         scheme = re.match(r"\s*([a-z][a-z0-9+.-]*):", value, re.I)
@@ -116,17 +116,41 @@ def blocks(html):
                 continue
             flush()
             if k.tag in FLAT and not is_code(k):
+                n = len(out)
                 walk(k)
+                # The wrapper goes, so links to it need its id on the first block
+                if k.attrs.get("id") and len(out) > n:
+                    out[n].attrs.setdefault("id", k.attrs["id"])
             elif k.tag in ("ul", "ol"):
                 n = int(k.attrs.get("start") or 1)
                 for li in (x for x in k.kids if isinstance(x, El)):
                     a = dict(k.attrs, start=str(n)) if k.tag == "ol" else k.attrs
                     out.append(El(k.tag, a, [li]))
                     n += 1
+            elif k.tag == "table" and k.attrs.get("role") == "presentation":
+                # Argument lists of R help pages: every entry can be accepted alone
+                out.extend(El("table", k.attrs, [r]) for r in _rows(k))
+            elif k.tag == "dl":
+                out.extend(El("dl", k.attrs, g) for g in _entries(k))
             else:
                 out.append(_strip_line_anchors(k) if is_code(k) else k)
         flush()
     walk(parse(html))
+    return out
+
+
+def _rows(table):
+    for k in table.kids:
+        if isinstance(k, El):
+            yield from [k] if k.tag == "tr" else _rows(k)
+
+
+def _entries(dl):
+    out = []
+    for k in (x for x in dl.kids if isinstance(x, El)):
+        if k.tag == "dt" and (not out or out[-1][-1].tag != "dt") or not out:
+            out.append([])
+        out[-1].append(k)
     return out
 
 
@@ -141,8 +165,8 @@ def norm(s):
 
 
 def key(el):
-    """Equal keys mean no visible change. List numbers and heading ids do not count."""
-    return norm(re.sub(r'(<ol[^>]*?) start="\d+"|(<h\d[^>]*?) id="[^"]*"', r"\1\2", el.html()))
+    """Equal keys mean no visible change. List numbers and ids do not count."""
+    return norm(re.sub(r'(<ol[^>]*?) start="\d+"', r"\1", re.sub(r'(<[^>]*?) id="[^"]*"', r"\1", el.html())))
 
 
 def kind(el):
@@ -152,10 +176,18 @@ def kind(el):
 def similarity(a, b):
     if kind(a) != kind(b):
         return 0
-    if key(a) == key(b):
-        return 1
-    r = difflib.SequenceMatcher(None, a.text().split(), b.text().split(), autojunk=False).ratio()
+    r = 1 if key(a) == key(b) else difflib.SequenceMatcher(None, a.text().split(), b.text().split(), autojunk=False).ratio()
+    # An entry that keeps its name beats any other match, however much was rewritten
+    if _name(a) and _name(a) == _name(b):
+        return 1 + r
     return r if r >= .5 else 0
+
+
+def _name(el):
+    first = el if el.tag in ("td", "dt") else next((k for k in el.kids if isinstance(k, El)), None)
+    if el.tag in ("td", "dt"):
+        return norm(el.text())
+    return _name(first) if first and el.tag in ("table", "tbody", "tr", "dl") else ""
 
 
 def align(old, new):
@@ -206,8 +238,10 @@ def marked(a, b):
     if all(u.tag == "run" for u in ua + ub):
         body = _marked_inline(a.kids, b.kids)
     else:
+        # A rewritten cell stays in its column
+        cells = a.tag == "tr" and len(ua) == len(ub)
         body = "".join(_marked_unit(ua[i] if i is not None else None, ub[j] if j is not None else None)
-                       for i, j in align(ua, ub))
+                       for i, j in (zip(range(len(ua)), range(len(ub))) if cells else align(ua, ub)))
     shell = El(b.tag, b.attrs).html()
     return shell[:shell.rindex("</")] + body + f"</{b.tag}>"
 

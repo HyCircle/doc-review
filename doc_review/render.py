@@ -13,6 +13,7 @@ TEMPLATE = "$if(title)$<h1>$title$</h1>$endif$\n$body$\n"
 KNIT = """a <- commandArgs(TRUE)
 if (nzchar(a[4])) eval(parse(text = a[4]), globalenv())
 knitr::opts_knit$set(root.dir = dirname(a[1]), base.dir = a[3])
+knitr::opts_knit$set(rmarkdown.pandoc.to = "html")
 knitr::opts_chunk$set(fig.path = "figure/")
 knitr::knit(a[1], a[2], quiet = TRUE, envir = new.env(parent = globalenv()))
 """

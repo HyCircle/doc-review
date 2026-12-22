@@ -17,7 +17,10 @@ def act(state, op, d):
     if op == "comment":
         b = next(b for b in state["blocks"] if b["id"] == d["block"])
         covers = [b["id"]] if store.pending(state, b) else []
-        store.add_thread(state, "user", text, b["id"], str(d.get("quote", "")), covers)
+        t = store.add_thread(state, "user", text, b["id"], str(d.get("quote", "")), covers)
+        # The words around the quote tell equal words in one block apart
+        t.update({k: str(d[k]) for k in ("before", "after") if d.get(k)})
+        t["at"] = int(d.get("at", 0))
         return
     t = store.thread(state, d["thread"])
     if op == "reply":
