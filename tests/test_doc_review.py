@@ -165,7 +165,20 @@ def test_change_follows_its_comment(doc, capsys):
     assert len(shown(doc)) == 1
     capsys.readouterr()
     cli.main(["comments", str(doc)])
-    assert "reword" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.startswith("#1") and "reword" in out
+
+
+def test_a_refused_round_gives_no_number(doc, capsys):
+    doc.write_text(DOC.replace("some words", "other words").replace("the same", "as it was"))
+    notes = [{"text": "clearer", "covers": [1]}]
+    with pytest.raises(SystemExit):
+        run_round(doc, notes)
+    out = capsys.readouterr().out
+    assert "[new comment]" in out and "#1" not in out
+    user(doc, "comment", block=block(doc, "First"), text="mine")
+    run_round(doc, [{"text": "clearer", "covers": [1, 2]}])
+    assert "[#1,#2]" in capsys.readouterr().out
 
 
 def test_repeated_words_keep_their_place(doc, capsys):

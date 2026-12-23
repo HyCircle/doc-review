@@ -20,15 +20,16 @@ description: 让用户在本地网页上审阅 .md、.Rmd 或 .html 文档：用
 
 ```json
 [
-  {"thread": "t3", "reply": "已改成……", "covers": [1, "4-6"]},
+  {"thread": 3, "reply": "已改成……", "covers": [1, "4-6"]},
   {"text": "顺手统一了术语", "covers": [2]},
   {"at": "exact words from the text", "text": "这里要不要写明单位？"}
 ]
 ```
 
+- `thread` 是评论编号，与网页卡片上的 `#3`、`comments` 的输出一致。和用户说到某条评论时也用它。
 - `covers` 是改动编号。先不带 notes 运行一次 `round` 就会打印编号，此时什么都不保存。
 - 每处改动都要有一条未关闭的评论说明它。评论所在的段落有改动时会自动对应，其余要写进 `covers`。
 - 主动改的地方用 `text` 加 `covers` 说明原因。
 - 需要用户判断的地方用 `at` 加 `text` 提问，`at` 必须在全文只匹配一处。只在需要判断时提问。
 
-不改稿、只回复一条：`doc-review reply DOC t3 "……"`。
+不改稿、只回复一条：`doc-review reply DOC 3 "……"`。

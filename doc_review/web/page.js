@@ -5,6 +5,22 @@ const $ = id => ui[id], name = location.pathname.split('/')[2];
 const hidden = new Set(), drafts = {}, home = {}, units = new Map();
 let S = null, active = null, draft = null, picked = null, at = -1;
 
+// The page follows the system until the reader chooses
+const system = matchMedia('(prefers-color-scheme: dark)');
+const shade = () => localStorage.getItem('theme') ?? (system.matches ? 'dark' : 'light');
+function theme() {
+  document.documentElement.dataset.theme = shade();
+  $('theme').textContent = shade() === 'dark' ? '日间模式' : '夜间模式';
+  if (S) dress(S.css);
+}
+$('theme').addEventListener('click', () => {
+  localStorage.setItem('theme', shade() === 'dark' ? 'light' : 'dark');
+  theme();
+});
+system.addEventListener('change', theme);
+addEventListener('storage', theme);
+theme();
+
 function make(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -38,7 +54,11 @@ document.adoptedStyleSheets = [own];
 function dress(css) {
   const s = new CSSStyleSheet();
   s.replaceSync(css);
-  own.replaceSync(`@scope (doc-body) {${[...s.cssRules].map(r => r.cssText).join('\n')}}`);
+  const text = [...s.cssRules].map(r => r.cssText).join('\n'), scheme = /\(prefers-color-scheme:\s*(\w+)\)/g;
+  // Colours made for white paper stay on it, unless the document declares a dark set
+  $('doc').classList.toggle('paper', /(^|[^-\w])(color|background(-color)?)\s*:/.test(text) && !/color-scheme:[^;)]*dark/.test(text));
+  // A media query only knows the system's theme, not the one chosen here
+  own.replaceSync(`@scope (doc-body) {${text.replace(scheme, (_, want) => want === shade() ? '(min-width:0)' : '(max-width:0)')}}`);
 }
 
 const pend = () => S.blocks.filter(b => b.marked);
@@ -189,10 +209,12 @@ function spot(t) {
   return [home[t.id], t.block].find(b => all.includes(b)) ?? all[0];
 }
 function bring(t, block) { home[t.id] = block; active = t.id; drawCards(); }
+const number = t => make('span', 'num', '#' + t.id);
 function stub(t, block, label) {
   const c = make('div', 'card stub'), m = t.messages.findLast(m => m.by === 'agent') ?? t.messages[0];
   c.dataset.t = ''; c.dataset.b = block;
   c.append(make('span', 'when', `同一条评论 ${label} `), m.text);
+  c.prepend(number(t));
   c.addEventListener('click', () => bring(t, block));
   return c;
 }
@@ -204,6 +226,7 @@ function card(t) {
   c.append(button(t.resolved ? '重新打开' : t.covers.length ? '关闭并接受改动' : '关闭', async () => {
     if (await send('resolve', {thread: t.id, resolved: !t.resolved})) { drawDoc(); drawCards(); }
   }, 'flip'));
+  c.append(number(t));
   if (t.quote) c.append(make('p', 'q', t.quote));
   t.messages.forEach((m, i) => {
     const d = make('div', m.by), key = `${t.id}:${i}`;

@@ -166,7 +166,8 @@ def _move_threads(state, bid, before):
 
 
 def add_thread(state, by, text, block, quote="", covers=()):
-    t = {"id": new_id(state, "t"), "block": block, "quote": quote, "round": state["round"], "resolved": False,
+    # Threads are never removed, so the count gives each its number on the page
+    t = {"id": str(len(state["threads"]) + 1), "block": block, "quote": quote, "round": state["round"], "resolved": False,
          "covers": list(covers), "messages": [{"by": by, "text": text, "at": now()}]}
     state["threads"].append(t)
     return t
@@ -174,7 +175,7 @@ def add_thread(state, by, text, block, quote="", covers=()):
 
 def thread(state, tid):
     for t in state["threads"]:
-        if t["id"] == tid:
+        if t["id"] == str(tid).lstrip("#"):
             return t
     raise KeyError(tid)
 

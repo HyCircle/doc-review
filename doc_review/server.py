@@ -74,7 +74,7 @@ def make(root, port):
             if parts == [""]:
                 names = sorted(p.parent.name for p in root.glob("*/state.json"))
                 items = "".join(f'<li><a href="/d/{quote(n)}">{n.replace("__", "/")}</a></li>' for n in names)
-                return self.out(200, f'<!doctype html><meta charset="utf-8"><title>审阅</title><h1>审阅</h1><ul>{items}</ul>', "text/html")
+                return self.out(200, f'<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>审阅</title><h1>审阅</h1><ul>{items}</ul>', "text/html")
             if parts[0] == "web" and len(parts) == 2 and (WEB / parts[1]).is_file() and parts[1] in ("page.js", "page.css"):
                 return self.out(200, (WEB / parts[1]).read_bytes(), TYPES[Path(parts[1]).suffix])
             f = self.state_file(parts[1]) if len(parts) == 2 else None

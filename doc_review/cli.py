@@ -44,19 +44,23 @@ def cmd_round(a):
         if a.setup is not None:
             s["setup"] = a.setup
         touched = store.next_round(s, html)
+    saved = len(s["threads"])
     missing = store.apply_notes(s, notes, touched)
     if missing:
         print(NEED)
+    else:
+        with store.opened(f, write=True) as box:
+            if (box[0] and box[0]["version"]) != before:
+                sys.exit("the review changed while this round was prepared: run again")
+            box[0] = s
+        saved = len(s["threads"])
     for n, b in enumerate(touched, 1):
-        ids = ",".join(t["id"] for t in store.covering(s, b["id"]) if not t["resolved"])
+        # A comment has its number once it is saved
+        ids = ",".join("#" + t["id"] if int(t["id"]) <= saved else "new comment" for t in store.covering(s, b["id"]) if not t["resolved"])
         what = "deleted" if b["html"] is None else "new" if b["base"] is None else "edited"
         print(f"{n}. {what} [{ids or 'NOT COVERED'}] {clip(store.block_text(b))}")
     if missing:
         sys.exit(1)
-    with store.opened(f, write=True) as box:
-        if (box[0] and box[0]["version"]) != before:
-            sys.exit("the review changed while this round was prepared: run again")
-        box[0] = s
     print(f"round {s['round']}: {len(touched)} changes, {sum(not t['resolved'] for t in s['threads'])} open threads")
 
 
@@ -71,7 +75,7 @@ def cmd_comments(a):
             where = f"…{t.get('before', '')}[[{t['quote']}]]{t.get('after', '')}… in: {clip(where, 60)}"
         elif t["quote"]:
             where = f'"{t["quote"]}" in: {where}'
-        print(f"{t['id']}{' (resolved)' if t['resolved'] else ''} {where}")
+        print(f"#{t['id']}{' (resolved)' if t['resolved'] else ''} {where}")
         for m in t["messages"]:
             print(f"  {m['by']}: {m['text']}")
     left = sum(store.pending(s, b) for b in s["blocks"])
