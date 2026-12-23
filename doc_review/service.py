@@ -1,0 +1,105 @@
+"""One service per computer shows the reviews of all projects. Commands start it when it is not running."""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from . import store
+
+PORT = int(os.environ.get("DOC_REVIEW_PORT", 28765))
+HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "doc-review"
+CODE = Path(__file__).parent
+
+
+class Unavailable(Exception):
+    pass
+
+
+def projects():
+    """Review directories by the short name their pages go under."""
+    f = HOME / "projects.json"
+    return {k: Path(v) for k, v in json.loads(f.read_text(encoding="utf-8"))["projects"].items()} if f.exists() else {}
+
+
+def register(d):
+    """A project keeps its name, so links to its pages stay valid."""
+    d = Path(d).resolve()
+    known = projects()
+    if d not in known.values():
+        HOME.mkdir(parents=True, exist_ok=True)
+        with store.opened(HOME / "projects.json", write=True) as box:
+            box[0] = box[0] or {"projects": {}}
+            known = box[0]["projects"]
+            if str(d) not in known.values():
+                top, n = d.parents[1].name if d.parent.name == ".workflow" else d.parent.name, 1
+                while (name := top if n == 1 else f"{top}-{n}") in known:
+                    n += 1
+                known[name] = str(d)
+        known = projects()
+    return next(k for k, v in known.items() if v == d)
+
+
+def running():
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
+        c.request("GET", "/about")
+        about = json.loads(c.getresponse().read())
+    except (OSError, http.client.HTTPException, ValueError):
+        about = None
+    else:
+        if about.get("app") == "doc-review":
+            return True
+    if about is not None:
+        raise Unavailable(f"port {PORT} is taken by another program, DOC_REVIEW_PORT sets a different one")
+    return False
+
+
+def open_page(review=None):
+    """Address of a review, or of the list of all reviews. Starts the service if needed."""
+    try:
+        path = f"d/{quote(register(review.parent))}/{quote(review.name)}" if review else ""
+        if not running():
+            _start()
+    except OSError as e:
+        raise Unavailable(e.strerror) from e
+    return f"http://localhost:{PORT}/{path}"
+
+
+def _command():
+    boot = f"import sys; sys.path.insert(0, {str(CODE.parent)!r}); from doc_review.cli import main; main()"
+    return [sys.executable, "-c", boot, "serve", "--foreground"]
+
+
+def _start():
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / "service.log", "w") as log:
+        # Its own session, so it outlives the agent that needed it first
+        subprocess.Popen(_command(), start_new_session=True, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    for _ in range(50):
+        time.sleep(.1)
+        if running():
+            return
+    raise Unavailable(f"it did not start, see {HOME / 'service.log'}")
+
+
+def stamp():
+    try:
+        return max(p.stat().st_mtime for p in CODE.glob("**/*") if p.suffix in (".py", ".js", ".css", ".html"))
+    except (OSError, ValueError):
+        return None
+
+
+def run():
+    """Serve until stopped. New code takes over once an update has settled."""
+    from .server import Server
+    try:
+        srv = Server(PORT)
+    except OSError:
+        return  # another command was faster
+    srv.serve_forever()
+    srv.server_close()
+    os.execv(sys.executable, _command())

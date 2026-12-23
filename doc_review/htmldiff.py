@@ -11,7 +11,13 @@ BLOCK = set("p div ul ol li table caption thead tbody tfoot tr td th blockquote 
             "figure figcaption section details summary hr".split())
 SECTION = {"thead", "tbody", "tfoot"}
 FLAT = {"div", "section", "article", "main", "header", "html", "body"}
+INLINE = {"strong", "em", "b", "i"}
 HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+# Chinese and Japanese put no spaces between words, so each character counts as one
+CJK = "\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef"
+WORD = re.compile(rf"\s+|[{CJK}]|[^\s{CJK}]+")
 
 
 class El:
@@ -212,11 +218,21 @@ def kind(el):
 def similarity(a, b):
     if kind(a) != kind(b):
         return 0
-    r = 1 if key(a) == key(b) else difflib.SequenceMatcher(None, a.text().split(), b.text().split(), autojunk=False).ratio()
+    r = 1 if key(a) == key(b) else _ratio(_words(a.text()), _words(b.text()))
     # An entry that keeps its name beats any other match, however much was rewritten
     if _name(a) and _name(a) == _name(b):
         return 1 + r
     return r if r >= .5 else 0
+
+
+def _words(s):
+    return [w for w in WORD.findall(s) if not w.isspace()]
+
+
+def _ratio(a, b):
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    # The quick bounds spare the full comparison of texts that cannot match
+    return m.ratio() if m.real_quick_ratio() >= .5 and m.quick_ratio() >= .5 else 0
 
 
 def _name(el):
@@ -305,25 +321,29 @@ def _tokens(kids):
     out = []
     for k in kids:
         if isinstance(k, str):
-            out += [" " if t.isspace() else escape(t, quote=False) for t in re.findall(r"\s+|\S+", k)]
+            out += [" " if w.isspace() else escape(w, quote=False) for w in WORD.findall(k)]
+        elif k.tag in INLINE and not k.attrs and all(isinstance(x, str) for x in k.kids):
+            # Emphasis is compared word by word too, and put together again afterwards
+            out += [f"<{k.tag}>{w}</{k.tag}>" for w in _tokens(k.kids)]
         else:
             out.append(k.html())
     return out
 
 
 def _marked_inline(a, b):
-    return _join(_tokens(a), _tokens(b), blank=lambda run: not "".join(run).strip())
+    html = _join(_tokens(a), _tokens(b), tidy=True)
+    return re.sub(rf"</({'|'.join(INLINE)})><\1>", "", html)
 
 
-def _join(a, b, blank=lambda run: False, cls=""):
-    ops = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        same = op == "equal" and not (ops and blank(a[i1:i2]) and i2 < len(a) and j2 < len(b))
-        if ops and not same and not ops[-1][0]:
-            ops[-1][1].extend(a[i1:i2])
-            ops[-1][2].extend(b[j1:j2])
-        else:
-            ops.append((same, a[i1:i2], b[j1:j2]))
+def _size(tokens):
+    return len(re.sub(r"<[^>]*>|\s", "", "".join(tokens)))
+
+
+def _join(a, b, cls="", tidy=False):
+    ops = [(op == "equal", a[i1:i2], b[j1:j2]) for op, i1, i2, j1, j2
+           in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()]
+    if tidy:
+        ops = _tidy(ops)
     out = []
     for same, x, y in ops:
         if same:
@@ -331,6 +351,21 @@ def _join(a, b, blank=lambda run: False, cls=""):
         else:
             out += [f"<{t}{cls}>{''.join(v)}</{t}>" for t, v in (("del", x), ("ins", y)) if v]
     return "".join(out)
+
+
+def _tidy(ops):
+    """Words kept by chance between two larger changes read better as one change."""
+    def weight(op):
+        return max(_size(op[1]), _size(op[2]))
+    k = 1
+    while k < len(ops) - 1:
+        before, op, after = ops[k - 1:k + 2]
+        if op[0] and _size(op[1]) <= min(weight(before), weight(after)):
+            ops[k - 1:k + 2] = [(False, before[1] + op[1] + after[1], before[2] + op[2] + after[2])]
+            k = max(k - 2, 1)
+        else:
+            k += 1
+    return ops
 
 
 def _lines(el):

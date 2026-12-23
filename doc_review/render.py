@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from html import unescape
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -30,6 +30,24 @@ def _pandoc(text, src, tmp):
     (tmp / "t.html").write_text(TEMPLATE)
     return _run(["pandoc", "-f", src, "-t", "html", "--mathml", "--wrap=none", "--standalone",
                  f"--template={tmp / 't.html'}", "--metadata=pagetitle:x"], input=text)
+
+
+def _markdown(text, tmp):
+    """A .md file with its front matter, if any, as a short list on top."""
+    m = re.match(r"---\n(?![ \t]*\n)(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)", text, re.S)
+    # Each top-level key is an entry, together with the lines that belong to it
+    field = re.compile(r"^([^\s#:][^:\n]*):[ \t]*(.*(?:\n+(?:[ \t]+|- ).*)*)", re.M)
+    fields = field.findall(m[1]) if m else []
+    # Anything else between the lines is text, and the first line a rule
+    if not fields or re.search(r"^[^#\n]", field.sub("", m[1]), re.M):
+        m = None
+    html = _pandoc(text[m.end():] if m else text, "markdown+lists_without_preceding_blankline", tmp)
+    if not m:
+        return html
+    title = next((v.strip("\"' ") for k, v in fields if k == "title"), "")
+    head = f"<h1>{escape(title)}</h1>\n" if title and "<h1" not in html else ""
+    rows = "".join(f"<dt>{escape(k)}: </dt><dd>{escape(v)}</dd>" for k, v in fields)
+    return f'{head}<dl class="front-matter">{rows}</dl>\n{html}'
 
 
 def _embed(html, dirs):
@@ -68,7 +86,7 @@ def render(doc, setup=""):
             _run(["Rscript", str(tmp / "knit.R"), str(doc), str(tmp / "out.md"), str(tmp), setup], cwd=doc.parent)
             html = _pandoc((tmp / "out.md").read_text(encoding="utf-8"), "markdown", tmp)
         elif ext == ".md":
-            html = _pandoc(doc.read_text(encoding="utf-8"), "markdown+lists_without_preceding_blankline", tmp)
+            html = _markdown(doc.read_text(encoding="utf-8"), tmp)
         elif ext in (".html", ".htm"):
             html = _tex_spans(doc.read_text(encoding="utf-8"), tmp)
         else:

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
@@ -9,15 +9,14 @@
 </head>
 <body>
 <header id="bar">
-  <strong id="name"></strong><span id="count"></span>
-  <button id="next">下一处改动</button>
-  <button id="marks">收起全部标记</button>
-  <label><input type="checkbox" id="done"> 显示已关闭的评论</label>
-  <button id="theme"></button>
-  <span id="msg" role="status"></span>
+  <div id="about"><strong id="name"></strong><span id="round"></span></div>
+  <div id="pager"></div>
+  <div id="tools"></div>
 </header>
-<main id="wrap"><article id="doc"></article><aside id="cards"></aside></main>
-<button id="add" hidden>评论</button>
+<main id="wrap"><nav id="toc" aria-label="目录"></nav><article id="doc"></article><aside id="cards" aria-label="评论"></aside></main>
+<canvas id="map" aria-hidden="true"></canvas>
+<div id="add" hidden></div>
+<div id="toast" role="status" hidden></div>
 <script src="/web/page.js"></script>
 </body>
 </html>

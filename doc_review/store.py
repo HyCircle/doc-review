@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .htmldiff import align, blocks, key, marked, norm, parse, styles
+from .htmldiff import HEAD, align, blocks, key, marked, norm, parse, styles
 
 
 def root_for(doc):
@@ -55,6 +55,26 @@ def now():
 
 def el(html):
     return parse(html).kids[0]
+
+
+def for_user(t):
+    """Whoever did not speak last has the next move."""
+    return not t["resolved"] and t["messages"][-1]["by"] == "agent"
+
+
+def for_agent(t):
+    return not t["resolved"] and t["messages"][-1]["by"] == "user"
+
+
+def sections(state):
+    """The headings above each block, by block id."""
+    out, path = {}, []
+    for b in state["blocks"]:
+        tag = el(b["html"] or b["base"]).tag
+        if b["html"] and tag in HEAD:
+            path = [p for p in path if p[0] < tag] + [(tag, block_text(b))]
+        out[b["id"]] = " > ".join(text for _, text in path[-2:])
+    return out
 
 
 def covering(state, bid):

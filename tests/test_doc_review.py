@@ -1,9 +1,12 @@
 import json
+import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -11,8 +14,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from doc_review import cli, server, store  # noqa: E402
+from doc_review import cli, server, service, store  # noqa: E402
 from doc_review.htmldiff import El, align, blocks, marked, parse, styles  # noqa: E402
+from doc_review.render import render  # noqa: E402
 
 DOC = """---
 title: Demo
@@ -59,6 +63,23 @@ def test_marks_hold_both_versions(a, b):
     assert side(m, "ins") == side(a, "none")
     assert side(m, "del") == side(b, "none")
     assert side(m, "none") != side(b, "none")
+
+
+@pytest.mark.parametrize("a,b,want", [
+    ("<p>服务有真实副作用。</p>", "<p>服务有实际副作用。</p>", "<p>服务有<del>真实</del><ins>实际</ins>副作用。</p>"),
+    ("<p>结果<strong>绝不为空</strong>。</p>", "<p>结果<strong>可以为空</strong>。</p>",
+     "<p>结果<del><strong>绝不</strong></del><ins><strong>可以</strong></ins><strong>为空</strong>。</p>"),
+    ("<p>It checks the labels and the totals agree.</p>", "<p>Models must fit the same observations.</p>",
+     "<p><del>It checks the labels and the totals agree.</del><ins>Models must fit the same observations.</ins></p>"),
+])
+def test_marks_cover_what_changed_and_read_as_words(a, b, want):
+    assert marked(blocks(a)[0], blocks(b)[0]) == want
+
+
+def test_edited_chinese_paragraph_is_still_the_same_one():
+    a = blocks("<p>这一段完全用中文书写，中间没有任何空格。</p>")
+    b = blocks("<p>新加的一段说明。</p><p>这一段完全用中文书写，中间没有空格。</p>")
+    assert align(a, b) == [(None, 0), (0, 1)]
 
 
 def test_rows_and_entries_are_separate_blocks():
@@ -115,6 +136,14 @@ def test_link_targets_survive_flattening():
     assert [b.attrs.get("id") for b in out] == [None, "s", None]
 
 
+@pytest.fixture(autouse=True)
+def quiet(tmp_path, monkeypatch):
+    """No service: the tests that need one start it themselves."""
+    monkeypatch.setattr(service, "HOME", tmp_path / "home")
+    monkeypatch.setattr(service, "_start", lambda: None)
+    monkeypatch.setattr(service, "running", lambda: True)
+
+
 @pytest.fixture
 def doc(tmp_path):
     (tmp_path / ".git").mkdir()
@@ -140,7 +169,7 @@ def run_round(doc, notes=None):
 
 def user(doc, op, **d):
     with store.opened(cli.state_path(doc), write=True) as box:
-        server.act(box[0], op, d)
+        server.act(box[0], op, {"round": box[0]["round"], **d})
 
 
 def block(doc, text):
@@ -166,7 +195,9 @@ def test_change_follows_its_comment(doc, capsys):
     capsys.readouterr()
     cli.main(["comments", str(doc)])
     out = capsys.readouterr().out
-    assert out.startswith("#1") and "reword" in out
+    assert "reword" not in out and "1 wait for the user, --all shows them: #1" in out
+    cli.main(["comments", str(doc), "--all"])
+    assert "reword" in capsys.readouterr().out
 
 
 def test_a_refused_round_gives_no_number(doc, capsys):
@@ -175,10 +206,33 @@ def test_a_refused_round_gives_no_number(doc, capsys):
     with pytest.raises(SystemExit):
         run_round(doc, notes)
     out = capsys.readouterr().out
-    assert "[new comment]" in out and "#1" not in out
+    assert "2. edited" in out and "1. edited" not in out and "1 of 2 changes" in out
     user(doc, "comment", block=block(doc, "First"), text="mine")
     run_round(doc, [{"text": "clearer", "covers": [1, 2]}])
-    assert "[#1,#2]" in capsys.readouterr().out
+    assert [t["id"] for t in load(doc)["threads"]] == ["1", "2"]
+
+
+def test_closing_accepts_only_what_was_on_screen(doc):
+    doc.write_text(DOC.replace("some words", "other words"))
+    run_round(doc, [{"text": "why", "covers": [1]}])
+    doc.write_text(DOC.replace("some words", "third words"))
+    run_round(doc)
+    with pytest.raises(ValueError):
+        user(doc, "resolve", thread="1", resolved=True, round=2)
+    assert shown(doc)
+
+
+def test_a_slow_round_does_not_bring_back_an_older_text(doc, monkeypatch):
+    def slow(*a):
+        html = render(*a)
+        monkeypatch.setattr(cli, "render", render)
+        doc.write_text(DOC.replace("some words", "newer words"))
+        run_round(doc, [{"text": "why", "covers": [1]}])
+        return html
+    monkeypatch.setattr(cli, "render", slow)
+    with pytest.raises(SystemExit):
+        run_round(doc)
+    assert block(doc, "newer words")
 
 
 def test_repeated_words_keep_their_place(doc, capsys):
@@ -193,7 +247,7 @@ def test_unexplained_change_is_refused_and_nothing_is_saved(doc, capsys):
     doc.write_text(DOC.replace("y <- 2", "y <- 3").replace("- two item\n", ""))
     with pytest.raises(SystemExit):
         run_round(doc)
-    assert "NOT COVERED" in capsys.readouterr().out
+    assert "2 of 2 changes to cover" in capsys.readouterr().out
     assert cli.state_path(doc).read_text() == before
     run_round(doc, [{"text": "why", "covers": ["1-2"]}])
     assert len(shown(doc)) == 2
@@ -271,7 +325,8 @@ def request(url, data=None, **headers):
 
 def test_server_saves_comments_and_refuses_other_sites(doc):
     d, slug = store.slug_for(doc)
-    srv = server.make(d, 0)
+    slug = f"{service.register(d)}/{slug}"
+    srv = server.Server(0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_port}"
     try:
@@ -282,10 +337,55 @@ def test_server_saves_comments_and_refuses_other_sites(doc):
         assert request(f"{base}/act/{slug}/comment", body, Origin="http://evil.example")[0] == 403
         assert request(f"{base}/state/{slug}", Host="evil.example")[0] == 403
         assert request(f"{base}/act/{slug}/comment", {**body, "text": " "})[0] == 400
-        assert request(f"{base}/state/..%2F..")[0] == 404
+        assert request(f"{base}/state/{slug.split(chr(47))[0]}/..%2F..")[0] == 404
         assert len(load(doc)["threads"]) == 1
+        assert "1 条等 agent" in request(base)[1]
     finally:
         srv.shutdown()
+
+
+def test_projects_of_one_name_keep_their_own_pages(tmp_path):
+    a, b = (tmp_path / x / "app" / ".workflow" / "review" for x in "ab")
+    assert [service.register(d) for d in (a, b, a)] == ["app", "app-2", "app"]
+
+
+def test_one_service_starts_for_all_and_takes_up_new_code(tmp_path):
+    code = tmp_path / "code"
+    shutil.copytree(Path(cli.__file__).parent, code / "doc_review", ignore=shutil.ignore_patterns("__pycache__"))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {**os.environ, "DOC_REVIEW_PORT": str(port), "XDG_STATE_HOME": str(tmp_path / "state"), "PYTHONPATH": str(code)}
+    docs = []
+    for name in ("one", "two"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+        docs.append(tmp_path / name / "a.md")
+        docs[-1].write_text("Text.\n")
+    boot = [sys.executable, "-c", "from doc_review.cli import main; main()", "round"]
+    base = f"http://localhost:{port}"
+    pid = None
+    try:
+        runs = [subprocess.Popen([*boot, str(d)], env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True) for d in docs]
+        assert [r.communicate()[0].splitlines()[-1] for r in runs] == [f"{base}/d/one/a.md", f"{base}/d/two/a.md"]
+        pids = subprocess.run(["pgrep", "-f", str(code)], capture_output=True, text=True).stdout.split()
+        assert len(pids) == 1
+        pid = int(pids[0])
+        css = code / "doc_review" / "web" / "page.css"
+        server_py = code / "doc_review" / "server.py"
+        css.write_text("/* new */")
+        server_py.write_text(server_py.read_text().replace('"app":"doc-review"', '"app":"doc-review","new":1'))
+        for _ in range(60):
+            time.sleep(.1)
+            try:
+                if "new" in request(f"{base}/about")[1]:
+                    break
+            except OSError:
+                pass
+        assert "new" in request(f"{base}/about")[1]
+        assert request(f"{base}/d/two/a.md")[0] == 200
+    finally:
+        if pid:
+            os.kill(pid, 15)
 
 
 @pytest.mark.skipif(not shutil.which("Rscript"), reason="needs R")
@@ -295,3 +395,16 @@ def test_rmd_is_knitted(tmp_path):
     cli.main(["round", str(f), "--setup", "z <- 41"])
     html = "".join(b["html"] for b in load(f)["blocks"])
     assert "42" in html and "<math" in html and "data:image/png;base64" in html
+
+
+def test_front_matter_is_shown_once_and_reviewed(tmp_path):
+    f = tmp_path / "a.md"
+    f.write_text("---\nid: 1\ntitle: Name\nstatus: accepted\n---\n\n# Name\n\nText.\n")
+    html = render(f)
+    assert html.count("<h1") == 1
+    assert "status: accepted" in [" ".join(b.text().split()) for b in blocks(html)]
+    f.write_text("---\ntitle: Name\n---\n\nText.\n")
+    assert "<h1>Name</h1>" in render(f)
+    # The same line can also be a rule between parts of the text
+    f.write_text("---\n\n# Part\n\nNote: read this.\n\n---\n\nText.\n")
+    assert "Part" in render(f) and "read this" in render(f)
