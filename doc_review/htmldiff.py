@@ -3,11 +3,13 @@ import difflib
 import re
 from html import escape
 from html.parser import HTMLParser
+from itertools import count
 
 VOID = set("area base br col embed hr img input link meta source track wbr".split())
 DROP = set("script style iframe object embed link meta base form title".split())
-BLOCK = set("p div ul ol li table thead tbody tfoot tr td th blockquote pre dl dt dd h1 h2 h3 h4 h5 h6 "
+BLOCK = set("p div ul ol li table caption thead tbody tfoot tr td th blockquote pre dl dt dd h1 h2 h3 h4 h5 h6 "
             "figure figcaption section details summary hr".split())
+SECTION = {"thead", "tbody", "tfoot"}
 FLAT = {"div", "section", "article", "main", "header", "html", "body"}
 HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
@@ -15,6 +17,7 @@ HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
 class El:
     def __init__(self, tag, attrs=(), kids=()):
         self.tag, self.attrs, self.kids = tag, dict(attrs), list(kids)
+        self.group = None
 
     def html(self):
         a = "".join(f' {k}="{escape(v or "")}"' for k, v in self.attrs.items())
@@ -54,6 +57,11 @@ class _Parser(HTMLParser):
         if tag in DROP:
             self.skip = None if tag in VOID else tag
             return
+        # As in a browser, rows always stand in a section, and sections do not nest
+        if tag in SECTION and self.stack[-1].tag in SECTION:
+            self.stack.pop()
+        elif tag == "tr" and self.stack[-1].tag == "table":
+            self.handle_starttag("tbody", [])
         el = El(tag, [(k, v) for k, v in attrs if _safe(tag, k, v or "")])
         self.stack[-1].kids.append(el)
         if tag not in VOID:
@@ -99,9 +107,28 @@ def is_code(el):
     return el.tag == "pre" or "sourceCode" in (el.attrs.get("class") or "").split() and el.tag == "div"
 
 
-def blocks(html):
-    """The page as a flat list of elements that can each carry a comment."""
+def styles(html):
+    """The document's own style sheets, which the page applies to the document only."""
     out = []
+    for attrs, css in re.findall(r"<style\b([^>]*)>(.*?)</style>", html, re.S | re.I):
+        media = re.search(r"""\bmedia\s*=\s*["']([^"']+)""", attrs, re.I)
+        out.append(f"@media {media[1]}{{{css}}}" if media else css)
+    return "\n".join(out)
+
+
+def blocks(html):
+    """The page as a flat list of elements that can each carry a comment.
+
+    Rows and list entries are blocks of their own, each in a copy of its table
+    or list. Those with the same `group` are shown together again.
+    """
+    out, groups = [], count(1)
+
+    def split(parts):
+        g = next(groups)
+        for p in parts:
+            p.group = g
+            out.append(p)
 
     def walk(el):
         run = []
@@ -123,15 +150,13 @@ def blocks(html):
                     out[n].attrs.setdefault("id", k.attrs["id"])
             elif k.tag in ("ul", "ol"):
                 n = int(k.attrs.get("start") or 1)
-                for li in (x for x in k.kids if isinstance(x, El)):
-                    a = dict(k.attrs, start=str(n)) if k.tag == "ol" else k.attrs
-                    out.append(El(k.tag, a, [li]))
-                    n += 1
-            elif k.tag == "table" and k.attrs.get("role") == "presentation":
-                # Argument lists of R help pages: every entry can be accepted alone
-                out.extend(El("table", k.attrs, [r]) for r in _rows(k))
+                items = [x for x in k.kids if isinstance(x, El)]
+                split(El(k.tag, dict(k.attrs, start=str(n + i)) if k.tag == "ol" else k.attrs, [li])
+                      for i, li in enumerate(items))
+            elif k.tag == "table" and not _spans_rows(k):
+                split(El("table", k.attrs, [r]) for r in _rows(k))
             elif k.tag == "dl":
-                out.extend(El("dl", k.attrs, g) for g in _entries(k))
+                split(El("dl", k.attrs, g) for g in _entries(k))
             else:
                 out.append(_strip_line_anchors(k) if is_code(k) else k)
         flush()
@@ -140,9 +165,18 @@ def blocks(html):
 
 
 def _rows(table):
+    """Rows and caption, each row still inside its thead, tbody or tfoot."""
     for k in table.kids:
         if isinstance(k, El):
-            yield from [k] if k.tag == "tr" else _rows(k)
+            if k.tag in ("tr", "caption"):
+                yield k
+            elif k.tag in SECTION:
+                yield from (El(k.tag, k.attrs, [r]) for r in _rows(k))
+
+
+def _spans_rows(el):
+    return any(isinstance(k, El) and (k.attrs.get("rowspan") or "1") != "1" or
+               isinstance(k, El) and _spans_rows(k) for k in el.kids)
 
 
 def _entries(dl):
@@ -170,6 +204,8 @@ def key(el):
 
 
 def kind(el):
+    if el.tag == "table":
+        return "table " + next((k.tag for k in el.kids if isinstance(k, El)), "")
     return "code" if is_code(el) else "head" if el.tag in HEAD else el.tag
 
 
@@ -184,10 +220,10 @@ def similarity(a, b):
 
 
 def _name(el):
-    first = el if el.tag in ("td", "dt") else next((k for k in el.kids if isinstance(k, El)), None)
-    if el.tag in ("td", "dt"):
+    first = el if el.tag in ("td", "th", "dt") else next((k for k in el.kids if isinstance(k, El)), None)
+    if el.tag in ("td", "th", "dt"):
         return norm(el.text())
-    return _name(first) if first and el.tag in ("table", "tbody", "tr", "dl") else ""
+    return _name(first) if first and el.tag in ("table", "thead", "tbody", "tfoot", "tr", "dl") else ""
 
 
 def align(old, new):

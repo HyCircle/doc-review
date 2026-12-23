@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from doc_review import cli, server, store  # noqa: E402
-from doc_review.htmldiff import El, align, blocks, marked, parse  # noqa: E402
+from doc_review.htmldiff import El, align, blocks, marked, parse, styles  # noqa: E402
 
 DOC = """---
 title: Demo
@@ -49,8 +49,8 @@ def side(html, drop):
 @pytest.mark.parametrize("a,b", [
     ("<p>The old <code>f(x)</code> works well.</p>", "<p>The new <code>g(x)</code> works very well.</p>"),
     ("<pre><code>a\nb\nc</code></pre>", "<pre><code>a\nB\nc\nd</code></pre>"),
-    ("<table><tbody><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></tbody></table>",
-     "<table><tbody><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>3</td></tr><tr><td>c</td><td>4</td></tr></tbody></table>"),
+    ("<table><tbody><tr><td rowspan='2'>a</td><td>1</td></tr><tr><td>2</td></tr></tbody></table>",
+     "<table><tbody><tr><td rowspan='2'>a</td><td>1</td></tr><tr><td>3</td></tr></tbody></table>"),
     ("<ul><li>top<ul><li>in one</li></ul></li></ul>", "<ul><li>top<ul><li>in one</li><li>in two</li></ul></li></ul>"),
     ("<blockquote><p>one two three</p></blockquote>", "<blockquote><p>one two four</p><p>more</p></blockquote>"),
 ])
@@ -61,17 +61,41 @@ def test_marks_hold_both_versions(a, b):
     assert side(m, "none") != side(b, "none")
 
 
-def test_help_page_entries_are_separate_blocks():
+def test_rows_and_entries_are_separate_blocks():
     page = ('<table role = "presentation"><tr><td>a</td><td><p>{}</p></td></tr><tr><td>b</td><td>two</td></tr></table>'
             "<dl><dt>x</dt><dd>one</dd><dt>y</dt><dd>two</dd></dl><table><tr><td>1</td></tr><tr><td>2</td></tr></table>")
     old, new = blocks(page.format("first words here")), blocks(page.format("all of it rewritten"))
-    assert [b.text() for b in old] == ["afirst words here", "btwo", "xone", "ytwo", "12"]
+    assert [b.text() for b in old] == ["afirst words here", "btwo", "xone", "ytwo", "1", "2"]
+    assert [b.group for b in old] == [1, 1, 2, 2, 3, 3]
     # A rewritten entry is still the same entry
-    assert align(old, new) == [(i, i) for i in range(5)]
+    assert align(old, new) == [(i, i) for i in range(6)]
     row = '<table role="presentation"><tr><td>{}</td><td>{}</td></tr></table>'
     text = "a frame that holds the variables of the model"
     old, new = blocks(row.format("data", text)), blocks(row.format("newdata", text) + row.format("data", "rewritten"))
     assert align(old, new) == [(None, 0), (0, 1)]
+
+
+def test_table_parts_are_kept():
+    page = ("<table><caption>Counts</caption><thead><tr><th>g</th></tr></thead><tbody><tr><td>a</td></tr></tbody></table>"
+            "<table><tr><td rowspan='2'>x</td><td>1</td></tr><tr><td>2</td></tr></table>")
+    out = blocks(page)
+    assert [b.html() for b in out[:3]] == ["<table><caption>Counts</caption></table>",
+                                          "<table><thead><tr><th>g</th></tr></thead></table>",
+                                          "<table><tbody><tr><td>a</td></tr></tbody></table>"]
+    # A cell that spans rows ties them together
+    assert len(out) == 4 and out[3].group is None
+
+
+def test_rows_get_the_tbody_a_browser_adds():
+    bare = "<table><tr><td>a</td><td>{}</td></tr></table>"
+    full = "<table><tbody><tr><td>a</td><td>{}</td></tr></tbody></table>"
+    assert blocks(bare.format(1))[0].html() == full.format(1)
+    m = marked(blocks(bare.format("old"))[0], blocks(full.format("new"))[0])
+    assert m.count("<tr") == 1 and side(m, "del") == "anew"
+
+
+def test_print_styles_stay_in_print():
+    assert styles('<style media="print">p{color:red}</style>') == "@media print{p{color:red}}"
 
 
 def test_rewritten_cell_stays_in_its_column():
@@ -198,6 +222,29 @@ def test_new_block_dropped_again_keeps_its_open_thread(doc):
     s = load(doc)
     assert not shown(doc)
     assert s["threads"][0]["block"] == block(doc, "Last")
+
+
+def test_deleted_row_stays_in_its_table(tmp_path):
+    (tmp_path / ".git").mkdir()
+    f = tmp_path / "a.html"
+    row = "<tr><td>{0}</td><td>value of {0}</td></tr>"
+
+    def write(names, end="end"):
+        f.write_text("<style>td{color:red}</style><p>text</p><table>" + "".join(map(row.format, names)) + f"</table><p>{end}</p>")
+    write("abc")
+    cli.main(["round", str(f)])
+    write("ac")
+    run_round(f, [{"text": "why", "covers": [1]}])
+    write("a")
+    run_round(f, [{"text": "why", "covers": [1]}])
+    # Text added right after the table comes after its deleted last rows
+    write("a", "new words</p><p>end")
+    run_round(f, [{"text": "why", "covers": [1]}])
+    v = store.view(load(f))
+    assert v["css"] == "td{color:red}"
+    assert [b["html"] is None for b in v["blocks"]] == [False, False, True, True, False, False]
+    groups = [b["group"] for b in v["blocks"]]
+    assert groups[1] and [g == groups[1] for g in groups] == [False, True, True, True, False, False]
 
 
 def request(url, data=None, **headers):

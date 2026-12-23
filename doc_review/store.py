@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .htmldiff import align, blocks, key, marked, norm, parse
+from .htmldiff import align, blocks, key, marked, norm, parse, styles
 
 
 def root_for(doc):
@@ -84,37 +84,49 @@ def commit(state):
     state["blocks"] = keep
 
 
+def _groups(state, new):
+    ids = {}
+    return [x.group and (ids.get(x.group) or ids.setdefault(x.group, new_id(state, "g"))) for x in new]
+
+
 def first_round(doc, html, setup):
-    s = {"doc": str(Path(doc).resolve()), "setup": setup, "round": 1, "threads": [], "blocks": []}
-    for x in blocks(html):
-        s["blocks"].append({"id": new_id(s, "b"), "html": x.html(), "base": x.html(), "round": 1})
+    s = {"doc": str(Path(doc).resolve()), "setup": setup, "round": 1, "threads": [], "blocks": [],
+         "css": styles(html)}
+    new = blocks(html)
+    for x, g in zip(new, _groups(s, new)):
+        s["blocks"].append({"id": new_id(s, "b"), "html": x.html(), "base": x.html(), "round": 1, "group": g})
     return s
 
 
 def next_round(state, html):
     """Merge a new rendering. Returns the blocks that changed in this round."""
     commit(state)
+    state["css"] = styles(html)
     new = blocks(html)
+    groups, moved = _groups(state, new), {}
     live = [b for b in state["blocks"] if b["html"] is not None]
     pairs = align([el(b["html"]) for b in live], new)
     n = state["round"] + 1
-    out, touched, rest = [], [], iter(state["blocks"])
-
-    def dead_until(target):
-        for b in rest:
-            if b is target:
-                return
-            out.append(b)
+    out, touched = [], []
+    # What was deleted earlier stays right behind the block it followed
+    dead, last = {None: []}, None
+    for b in state["blocks"]:
+        if b["html"] is None:
+            dead[last].append(b)
+        else:
+            last = b["id"]
+            dead[last] = []
+    out += dead[None]
     for i, j in pairs:
         b = live[i] if i is not None else None
-        if b is not None:
-            dead_until(b)
+        after = dead[b["id"]] if b else []
         if b is None:
             b = {"id": new_id(state, "b"), "html": new[j].html(), "base": None, "round": n}
             touched.append(b)
         elif j is None:
             if b["base"] is None:
                 _move_threads(state, b["id"], out)
+                out += after
                 continue
             b.update(html=None, round=n)
             touched.append(b)
@@ -125,8 +137,14 @@ def next_round(state, html):
                 b["round"] = n
                 if changed(b):
                     touched.append(b)
-        out.append(b)
-    out += rest
+        if j is not None:
+            moved.setdefault(b.get("group"), groups[j])
+            b["group"] = groups[j]
+        out += [b, *after]
+    # A deleted row stays in its table
+    for b in out:
+        if b["html"] is None and b.get("group"):
+            b["group"] = moved.get(b["group"], b["group"])
     state["blocks"] = out
     live_ids = {b["id"] for b in out if changed(b)}
     for t in state["threads"]:
@@ -208,10 +226,10 @@ def view(state):
         p = pending(state, b)
         if b["html"] is None and not p:
             continue
-        v = {"id": b["id"], "html": b["html"]}
+        v = {"id": b["id"], "html": b["html"], "group": b.get("group")}
         if p:
             v["marked"] = marked(b["base"] and el(b["base"]), b["html"] and el(b["html"]))
             v["old"] = b["round"] < state["round"]
         out.append(v)
     return {"name": Path(state["doc"]).name, "round": state["round"], "version": state["version"],
-            "blocks": out, "threads": state["threads"]}
+            "css": state.get("css", ""), "blocks": out, "threads": state["threads"]}

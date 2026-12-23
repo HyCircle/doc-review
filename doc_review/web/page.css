@@ -8,29 +8,32 @@ button:focus-visible,textarea:focus-visible{outline:2px solid #2563c9;outline-of
 #msg{color:#9c2318}
 #wrap{position:relative;display:grid;grid-template-columns:minmax(0,780px) 340px;gap:28px;max-width:1200px;margin:0 auto;padding:20px}
 #cards{position:relative}
-.block{position:relative;padding:1px 0 1px 34px}
-.block:hover{background:#fafbfd}
-.block>.plus{position:absolute;left:0;top:50%;transform:translateY(-50%);width:26px;padding:1px 0;opacity:0}
-.block:hover>.plus,.plus:focus-visible{opacity:1}
-.block.pend>.body{cursor:pointer}.block.pend{box-shadow:inset 3px 0 #2f9e4f}.block.pend.old{box-shadow:none}.block.pend.old::before{content:"";position:absolute;left:0;top:0;bottom:0;border-left:3px dashed #999}
-.left{font:12px system-ui,"Microsoft YaHei",sans-serif;color:#666;background:#eee;border-radius:4px;padding:2px 7px;margin-left:6px}
-.whole::after{content:"";position:absolute;right:-12px;top:6px;bottom:6px;border-right:2px dotted #c98a00}.whole.on::after{border-right:3px solid #e09a00}
-.block>.fold{font-size:12px;padding:1px 8px;color:#555;margin-bottom:8px}
-.block>.fold.on{position:absolute;right:0;bottom:2px;margin:0;opacity:0}.block:hover>.fold.on,.fold.on:focus-visible{opacity:1}
-.body>*{margin:9px 0}.body>ul,.body>ol{margin:2px 0;padding-left:26px}.body h1{font-size:30px}.body h2{font-size:23px;margin-top:26px}.body h3{font-size:18px}
-.body p{margin:9px 0}.body li>p{margin:3px 0}.body td>:first-child{margin-top:0}.body td>:last-child{margin-bottom:0}
-.body math[display=block]{margin:12px 0}.body [id]{scroll-margin-top:60px}
-/* R help pages: argument tables have no rules, and .topic starts a page */
-.body table[role=presentation]{margin:0}.body>table[role=presentation]{table-layout:fixed;width:100%}.body>table[role=presentation]>tbody>tr>td:first-child{width:150px;overflow-wrap:anywhere}.body>dl{margin:2px 0}table[role=presentation] td{border:0;padding:0 12px 10px 0}table[role=presentation] td:first-child{min-width:112px}table[role=presentation] td:first-child>code{background:none;padding:0}
-.body>.topic{border-top:3px solid #222;margin:44px 0 0;padding-top:10px;color:#555}.topic code{background:none;padding:0}
-.body img{max-width:100%}
+/* Containment keeps fixed or stacked parts of the document inside it */
+#doc{position:relative;contain:layout;align-self:start;min-width:0}
+doc-block,doc-body,doc-entry{display:block}
+doc-block{padding:1px 0 1px 34px}
+:where([data-doc-review]):hover{background:#fafbfd}.pend{cursor:pointer}
+#rails i{position:absolute;pointer-events:none}
+.state{left:0;border-left:3px solid #2f9e4f}.state.old{border-left:3px dashed #999}.state.linked{border-left:4px solid #e09a00}
+.all{right:-12px;border-right:2px dotted #c98a00}.all.on{border-right:3px solid #e09a00}
+.plus{position:absolute;left:4px;width:26px;padding:1px 0}
+#side{position:absolute;right:0}#side button{font-size:12px;padding:1px 8px;color:#555}
+.left{font:12px system-ui,"Microsoft YaHei",sans-serif;color:#666;background:#eee;border-radius:4px;padding:2px 7px;margin-right:6px}
+.gone::before{content:"此处已删去一段";font:12px system-ui,"Microsoft YaHei",sans-serif;color:#777}
+/* Defaults for the document. Its own styles come later and win */
+:where(doc-body)>*{margin:9px 0}:where(doc-body) :where(ul,ol){padding-left:26px}:where(doc-body) h1{font-size:30px}:where(doc-body) h2{font-size:23px;margin-top:26px}:where(doc-body) h3{font-size:18px}
+:where(doc-body) p{margin:9px 0}:where(doc-body li)>p{margin:3px 0}:where(doc-body li){margin:4px 0}:where(doc-body td)>:first-child{margin-top:0}:where(doc-body td)>:last-child{margin-bottom:0}
+doc-body math[display=block]{margin:12px 0}doc-body [id]{scroll-margin-top:60px}
+:where(doc-body) img{max-width:100%}
+/* A deleted entry takes no number */
+li.del,li.gone{counter-increment:list-item 0}li.del::marker,li.gone::marker{content:""}
 pre{background:#f7f7f7;padding:10px;font-size:13px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 code{font-family:Consolas,Menlo,monospace}:not(pre)>code{background:#f3f3f3;padding:0 3px}
 table{border-collapse:collapse}td,th{padding:4px 10px;border-bottom:1px solid #ddd;vertical-align:top}
 blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:14px;color:#444}
 ins,.ins{background:#d9f5df;color:#0b5d25;text-decoration:none}del,.del{background:#fde4e1;color:#9c2318;text-decoration:line-through}
 pre.ins,.ins pre{background:#e4f7e8}pre.del,.del pre{background:#fde4e1}
-.lines{display:block}
+.lines{display:block}.line{display:inline!important}
 .kw,.cf,.bu{color:#007020}.co{color:#60798a;font-style:italic}.st,.ch,.sc,.ss{color:#3b6ea5}.dv,.fl,.bn{color:#2d7a50}.at{color:#7d6a12}.cn{color:#880000}.fu{color:#06287e}.op{color:#555}
 /* Commented words are underlined: a fill would mix with the change colours */
 ::highlight(quote){text-decoration:underline dotted 2px #c98a00}::highlight(active){text-decoration:underline solid 3px #e09a00}
@@ -47,7 +50,7 @@ pre.ins,.ins pre{background:#e4f7e8}pre.del,.del pre{background:#fde4e1}
 .card:not(.active) .q{white-space:nowrap;text-overflow:ellipsis}
 .card:not(.active) p:not(.q){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .stub{padding:3px 9px;font-size:12px;color:#555;border-style:dashed;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stub:hover{border-color:#c98a00}
-.hop{font-size:12px;padding:1px 8px;margin:4px 0}.block.linked{box-shadow:inset 4px 0 #e09a00}
+.hop{font-size:12px;padding:1px 8px;margin:4px 0}
 .row{display:flex;gap:6px;flex-wrap:wrap}.link{border:0;background:none;padding:0 4px;color:#666;font-size:12px}
 #add{position:absolute;z-index:6;background:#222;color:#fff}
 @media(max-width:1000px){#wrap{grid-template-columns:minmax(0,1fr)}.card{position:static;margin:6px 0 12px 34px}#cards:empty{display:none}}

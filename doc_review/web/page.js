@@ -2,7 +2,7 @@
 // Looked up before the document is drawn, so its ids cannot shadow the page's own
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]));
 const $ = id => ui[id], name = location.pathname.split('/')[2];
-const hidden = new Set(), drafts = {}, home = {};
+const hidden = new Set(), drafts = {}, home = {}, units = new Map();
 let S = null, active = null, draft = null, picked = null, at = -1;
 
 function make(tag, cls, text) {
@@ -29,7 +29,16 @@ async function send(op, data) {
 async function load() {
   S = await (await fetch('/state/' + name)).json();
   document.title = '审阅 ' + S.name;
-  drawDoc(); drawCards();
+  dress(S.css); drawDoc(); drawCards();
+}
+// The document keeps its own styles, and they reach nothing outside it.
+// They are parsed first, so an unmatched brace cannot end the scope.
+const own = new CSSStyleSheet();
+document.adoptedStyleSheets = [own];
+function dress(css) {
+  const s = new CSSStyleSheet();
+  s.replaceSync(css);
+  own.replaceSync(`@scope (doc-body) {${[...s.cssRules].map(r => r.cssText).join('\n')}}`);
 }
 
 const pend = () => S.blocks.filter(b => b.marked);
@@ -41,35 +50,93 @@ function drawBar() {
   $('marks').disabled = !p;
   $('marks').textContent = p && pend().every(b => hidden.has(b.id)) ? '展开全部标记' : '收起全部标记';
 }
-function fill(box, b) {
-  const on = b.marked && !hidden.has(b.id);
-  box.className = 'block' + (b.marked ? ' pend' : '') + (b.old ? ' old' : '');
-  const body = box.querySelector('.body');
+// A block is shown as one element: a box of its own, or a row or entry inside
+// the table or list it shares with its neighbours
+function unit(b) {
+  const on = b.marked && !hidden.has(b.id), gone = !on && b.html === null;
+  const t = make('template');
   // Block HTML is cleaned on the server, and the page policy blocks inline scripts
-  body.innerHTML = on ? b.marked : b.html ?? '';
-  body.querySelectorAll('[id]').forEach(e => { e.id = 'doc-' + e.id; });
-  body.querySelectorAll('a[href^="#"]').forEach(e => { e.setAttribute('href', '#doc-' + e.getAttribute('href').slice(1)); });
-  body.hidden = !on && b.html === null;
-  box.querySelectorAll('.fold,.left').forEach(e => e.remove());
-  if (b.marked) box.append(button(on ? '收起标记' : b.html === null ? '展开标记（此处已删去一段）' : '展开标记', () => {
-    hidden.has(b.id) ? hidden.delete(b.id) : hidden.add(b.id);
-    fill(box, b); drawBar(); light(); place();
-  }, on ? 'fold on' : 'fold'));
-  if (b.old) box.append(make('span', 'left', '以前遗留'));
+  t.innerHTML = on || gone ? b.marked : b.html;
+  t.content.querySelectorAll('[id]').forEach(e => { e.id = 'doc-' + e.id; });
+  t.content.querySelectorAll('a[href^="#"]').forEach(e => { e.setAttribute('href', '#doc-' + e.getAttribute('href').slice(1)); });
+  const shell = t.content.firstElementChild;
+  let u;
+  if (!b.group) {
+    u = make('doc-block'); u.append(make('doc-body')); u.firstChild.append(t.content);
+  } else {
+    if (shell.tagName === 'TABLE') u = shell.caption ?? shell.rows[0];
+    else if (shell.tagName === 'DL') { u = make('doc-entry'); u.append(...shell.childNodes); shell.append(u); }
+    else u = shell.firstElementChild;
+    for (const c of ['ins', 'del']) if (shell.classList.contains(c)) { shell.classList.remove(c); u.classList.add(c); }
+  }
+  if (gone) {
+    const place = u.tagName === 'TR' ? make('td') : b.group ? u : u.firstChild;
+    if (place !== u && b.group) { place.colSpan = [...u.cells].reduce((n, c) => n + c.colSpan, 0); u.replaceChildren(place); } else place.replaceChildren();
+    u.classList.remove('del'); place.classList.add('gone');
+  }
+  u.dataset.docReview = b.id;
+  u.classList.toggle('pend', !!b.marked); u.classList.toggle('old', !!b.old);
+  units.set(b.id, u);
+  return [u, shell];
 }
 function drawDoc() {
-  $('doc').replaceChildren(...S.blocks.map(b => {
-    const box = make('section', 'block');
-    box.dataset.id = b.id;
-    const plus = button('+', () => start(b.id, {quote: ''}), 'plus');
-    plus.title = '评论这一段';
-    box.append(plus, make('div', 'body'));
-    fill(box, b);
-    return box;
-  }));
-  drawBar();
+  const out = [];
+  let group = null, list = null;
+  units.clear();
+  for (const b of S.blocks) {
+    const [u, shell] = unit(b);
+    if (!b.group) out.push(u);
+    else if (b.group !== group) {
+      const box = make('doc-block'), body = make('doc-body');
+      body.append(shell); box.append(body); out.push(box); list = shell;
+    } else if (list.tagName !== 'TABLE' || u.tagName === 'CAPTION') list.append(u);
+    else if (list.lastElementChild.tagName === u.parentElement.tagName) list.lastElementChild.append(u);
+    else list.append(u.parentElement);
+    group = b.group;
+  }
+  $('doc').replaceChildren(...out, rails, plus, side);
+  point(null); drawBar();
 }
-const boxOf = id => document.querySelector(`.block[data-id="${CSS.escape(id ?? '')}"]`);
+const boxOf = id => units.get(id);
+const textOf = u => u.querySelector(':scope > doc-body') ?? u;
+
+// A row has no room for buttons, so one set floats beside the block under the pointer
+const rails = make('div'), side = make('div'), plus = button('+', () => start(pointed, {quote: ''}), 'plus');
+rails.id = 'rails'; side.id = 'side'; plus.title = '评论这一段';
+let pointed = null;
+function point(id) {
+  pointed = id;
+  plus.hidden = side.hidden = !id;
+  if (!id) return;
+  const b = S.blocks.find(b => b.id === id), on = !hidden.has(id);
+  side.replaceChildren(...b.old ? [make('span', 'left', '以前遗留')] : [], ...b.marked ? [button(on ? '收起标记' : '展开标记', () => {
+    on ? hidden.add(id) : hidden.delete(id);
+    boxOf(id).replaceWith(unit(b)[0]);
+    drawBar(); light(); place(); point(id);
+  })] : []);
+  const top0 = $('doc').getBoundingClientRect().top, r = boxOf(id).getBoundingClientRect();
+  plus.style.top = (r.top + r.bottom - plus.offsetHeight) / 2 - top0 + 'px';
+  side.style.top = r.bottom - side.offsetHeight - 2 - top0 + 'px';
+}
+$('doc').addEventListener('pointermove', e => {
+  if (plus.contains(e.target) || side.contains(e.target)) return;
+  const u = e.target.closest('[data-doc-review]') ?? [...e.target.closest('doc-block')?.querySelectorAll('[data-doc-review]') ?? []]
+    .find(u => { const r = u.getBoundingClientRect(); return e.clientY >= r.top && e.clientY < r.bottom; });
+  if (u && u.dataset.docReview !== pointed) point(u.dataset.docReview);
+});
+$('doc').addEventListener('pointerleave', () => point(null));
+// The bars that show the state of a block stand in the margins
+function drawRails() {
+  const top0 = $('doc').getBoundingClientRect().top;
+  rails.replaceChildren(...[...units.values()].flatMap(u => {
+    const c = u.classList, r = u.getBoundingClientRect();
+    return [(c.contains('pend') || c.contains('linked')) && 'state', c.contains('whole') && 'all'].filter(Boolean).map(kind => {
+      const i = make('i', [kind, ...['old', 'linked', 'on'].filter(x => c.contains(x))].join(' '));
+      i.style.top = r.top - top0 + 'px'; i.style.height = r.height + 'px';
+      return i;
+    });
+  }));
+}
 
 function start(block, anchor) {
   if (draft && drafts.new?.trim()) { say('还有一条没发出的评论。'); return; }
@@ -230,7 +297,7 @@ function light() {
   for (const c of $('cards').children) {
     if (!c.dataset.t) continue;
     const id = c.dataset.t, t = id === 'new' ? draft : S.threads.find(t => t.id === id), b = boxOf(t.block);
-    const r = b && t.quote ? find(b.querySelector('.body'), t) : null;
+    const r = b && t.quote ? find(textOf(b), t) : null;
     if (r) { ranges[id] = r; (id === active ? act : all).push(r); }
     c.classList.toggle('active', id === active);
     if (b && !t.quote) { b.classList.add('whole'); if (id === active) b.classList.add('on'); }
@@ -241,6 +308,7 @@ function light() {
   }
 }
 function place() {
+  drawRails();
   const cards = [...$('cards').children];
   if (matchMedia('(max-width:1000px)').matches) return;
   const top0 = $('cards').getBoundingClientRect().top;
@@ -263,12 +331,13 @@ function place() {
 document.addEventListener('selectionchange', () => {
   const s = getSelection();
   const a = !s.isCollapsed && s.rangeCount ? s.getRangeAt(0) : null;
-  const b = a?.startContainer.parentElement?.closest('.body');
-  if (!b) { $('add').hidden = true; return; }
+  const n = a?.startContainer, u = (n?.nodeType === 1 ? n : n?.parentElement)?.closest('[data-doc-review]');
+  if (!u) { $('add').hidden = true; return; }
+  const b = textOf(u);
   const r = a.cloneRange();
   if (!b.contains(r.endContainer)) r.setEnd(b, b.childNodes.length);
   if (!r.toString().trim()) { $('add').hidden = true; return; }
-  picked = {body: b, range: r};
+  picked = {id: u.dataset.docReview, body: b, range: r};
   const q = r.getBoundingClientRect();
   $('add').hidden = false;
   $('add').style.left = scrollX + q.left + 'px';
@@ -279,11 +348,11 @@ $('add').addEventListener('click', () => {
   const a = anchor(picked.body, picked.range);
   // Clearing the selection later would take the caret out of the new text box
   getSelection().removeAllRanges();
-  if (a) start(picked.body.parentElement.dataset.id, a);
+  if (a) start(picked.id, a);
 });
 $('doc').addEventListener('click', e => {
   if (!getSelection().isCollapsed) return;
-  const change = e.target.closest('.block.pend')?.dataset.id;
+  const change = e.target.closest('.pend[data-doc-review]')?.dataset.docReview;
   const hit = Object.entries(ranges).find(([id, r]) => !(change && S.threads.find(t => t.id === id)?.resolved) && [...r.getClientRects()].some(q =>
     e.clientX >= q.left && e.clientX <= q.right && e.clientY >= q.top && e.clientY <= q.bottom));
   if (!hit) {
@@ -306,6 +375,7 @@ $('marks').addEventListener('click', () => {
 });
 $('done').addEventListener('change', drawCards);
 addEventListener('resize', place);
+new ResizeObserver(place).observe($('doc'));
 addEventListener('beforeunload', e => { if (Object.values(drafts).some(v => v.trim())) e.preventDefault(); });
 setInterval(async () => {
   try {
