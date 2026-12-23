@@ -1,15 +1,20 @@
 # doc-review
 
-在本地网页上审阅 `.md`、`.Rmd` 和 `.html` 文档，供人和 agent 一起改稿。任何能运行命令的 agent 都能用，做法见 `skill/SKILL.md`。
+在本地网页上审阅 `.md`、`.Rmd` 和 `.html` 文档，供人和 agent 一起改稿。任何能运行命令的 agent 都能用，做法见 `doc_review/skill/SKILL.md`。
 
 ## 安装
 
+装了 [ai-workflow](https://github.com/HyCircle/ai-workflow) 的，运行 `wf add doc-review`，命令和技能一起装好，更新时重跑。
+
+单独安装，更新时也重跑这几行（第一行会重新安装）：
+
 ```sh
-uv tool install ~/projects/doc-review
-for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d/doc-review && cp skill/SKILL.md $d/doc-review/; done
+uv tool install --reinstall ~/projects/doc-review
+skill=$(echo "$(uv tool dir)"/doc-review/lib/python*/site-packages/doc_review/skill)
+for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d/doc-review; done
 ```
 
-第一行安装命令，第二行把技能装给各 agent，新会话生效。更新代码后在第一行加 `--reinstall` 重跑，再重跑第二行。
+技能在新会话生效。
 
 ## 功能
 
