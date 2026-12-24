@@ -10,6 +10,8 @@ from html import escape, unescape
 from pathlib import Path
 from urllib.parse import unquote
 
+import pypandoc
+
 TEMPLATE = "$if(title)$<h1>$title$</h1>$endif$\n$body$\n"
 CSS = Path(__file__).parent / "web" / "latex.css"
 KNIT = """a <- commandArgs(TRUE)
@@ -30,7 +32,7 @@ def _run(cmd, **kw):
 
 def _pandoc(text, src, tmp):
     (tmp / "t.html").write_text(TEMPLATE, encoding="utf-8")
-    return _run(["pandoc", "-f", src, "-t", "html", "--mathml", "--wrap=none", "--standalone",
+    return _run([pypandoc.get_pandoc_path(), "-f", src, "-t", "html", "--mathml", "--wrap=none", "--standalone",
                  f"--template={tmp / 't.html'}", "--metadata=pagetitle:x"], input=text)
 
 

@@ -16,6 +16,14 @@ for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d
 
 技能在新会话生效。
 
+审 `.md` 和 `.html` 不用再装别的。审 `.Rmd` 需要 R 与 knitr。
+
+审 `.tex` 需要 TeX（TeX Live、MacTeX、MiKTeX 等）和 [latexml-oxide](https://github.com/dginev/latexml-oxide)，后者连同转换 PDF 图的工具这样装：
+
+- **Ubuntu、Debian**：从[发布页](https://github.com/dginev/latexml-oxide/releases)下载 `.deb`，运行 `sudo apt install ./latexml-oxide_*.deb`，会一并装上 TeX Live。想用自己的 TeX，就下载 `linux-gnu.tar.gz`，把里面的 `latexml_oxide` 放进 `PATH`，再运行 `sudo apt install imagemagick mupdf-tools poppler-utils ghostscript`。
+- **macOS**：`brew install dginev/tap/latexml-oxide`
+- **Windows**：从发布页下载 `windows-msvc.zip`，把 `latexml_oxide.exe` 放进 `PATH`；要显示 PDF 图，再装 MuPDF 和 ImageMagick。
+
 ## 功能
 
 - **评论**：选中文字后点鼠标旁的评论图标，或点段落左边的图标评论整段。agent 也能在原文上提问。
@@ -36,6 +44,6 @@ for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d
 - **存储**：项目有 `.workflow/` 时存在 `.workflow/review/`，否则存在 `.doc-review/`，两处都自带忽略规则，不进 git。每份文档一个 `state.json`。
 - **服务**：全机共用一个，`round` 按需自动启动，更新代码后自己重启。`http://localhost:28765` 列出所有项目的审阅；端口被占用时用环境变量 `DOC_REVIEW_PORT` 换一个。它只监听本机，并拒绝其他网站发来的请求。项目清单和日志在 `~/.local/state/doc-review/`。
 
-依赖 Python 3.10+ 和 pandoc，`.Rmd` 还需 R 与 knitr；`.tex` 还需 [`latexml_oxide`](https://github.com/dginev/latexml-oxide/releases)（下载后放进 `PATH`）和 TeX，显示 PDF 格式的图另需 ImageMagick、Ghostscript 与 MuPDF。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
+需要 Python 3.10+，pandoc 随包自带。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
 
-测试：`uv run --no-project --with filelock --with psutil --with pytest pytest -q`
+测试：`uv run --no-project --with filelock --with pypandoc-binary --with psutil --with pytest pytest -q`

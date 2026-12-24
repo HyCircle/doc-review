@@ -3,7 +3,7 @@ name = "doc-review"
 version = "0.1.0"
 description = "Review rendered documents with comments and tracked changes"
 requires-python = ">=3.10"
-dependencies = ["filelock"]
+dependencies = ["filelock", "pypandoc-binary"]
 
 [project.scripts]
 doc-review = "doc_review.cli:entry"

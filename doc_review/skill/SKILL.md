@@ -5,7 +5,7 @@ description: 让用户在本地网页上审阅 .md、.Rmd、.tex 或 .html 文�
 
 # 文档审阅
 
-命令是 `doc-review`，依赖 pandoc；`.Rmd` 还需 R 与 knitr，`.tex` 还需 `latexml_oxide`。
+命令是 `doc-review`。`.Rmd` 需要 R 与 knitr，`.tex` 需要 `latexml_oxide`。
 
 ## 一轮的步骤
 
