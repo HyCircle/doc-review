@@ -324,7 +324,7 @@ def request(url, data=None, **headers):
         return e.code, e.read().decode()
 
 
-def test_server_saves_comments_and_refuses_other_sites(doc):
+def test_server_saves_comments_and_refuses_other_sites(doc, monkeypatch):
     d, slug = store.slug_for(doc)
     slug = f"{service.register(d)}/{slug}"
     srv = server.Server(0)
@@ -337,10 +337,14 @@ def test_server_saves_comments_and_refuses_other_sites(doc):
         assert load(doc)["threads"][0]["messages"][0]["text"] == "hi"
         assert request(f"{base}/act/{slug}/comment", body, Origin="http://evil.example")[0] == 403
         assert request(f"{base}/state/{slug}", Host="evil.example")[0] == 403
+        for host in ("my-pc:28765", "100.67.0.1:28765", "my-pc.some-net.ts.net:28765"):
+            assert request(f"{base}/state/{slug}", Host=host, Origin=f"http://{host}")[0] == 200
         assert request(f"{base}/act/{slug}/comment", {**body, "text": " "})[0] == 400
         assert request(f"{base}/state/{slug.split(chr(47))[0]}/..%2F..")[0] == 404
         assert len(load(doc)["threads"]) == 1
         assert "1 条等 agent" in request(base)[1]
+        monkeypatch.setattr(server, "CLIENTS", server.CLIENTS[1:])  # this computer now counts as a stranger
+        assert request(base)[0] == 403
     finally:
         srv.shutdown()
 

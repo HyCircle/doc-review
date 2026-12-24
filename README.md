@@ -42,7 +42,7 @@ for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d
 - **一条评论管多处改动**：完整卡片停在其中一处，其余各处放一张小卡。点小卡、点改动或用卡片上的箭头，卡片就移过去。
 - **夜间模式**：默认跟随系统，顶栏的按钮可以切换，选择会记住。文档自带颜色时正文保持白底，除非它的样式声明了深色（`color-scheme: light dark` 或 `prefers-color-scheme: dark`）。
 - **存储**：项目有 `.workflow/` 时存在 `.workflow/review/`，否则存在 `.doc-review/`，两处都自带忽略规则，不进 git。每份文档一个 `state.json`。
-- **服务**：全机共用一个，`round` 按需自动启动，更新代码后自己重启。`http://localhost:28765` 列出所有项目的审阅；端口被占用时用环境变量 `DOC_REVIEW_PORT` 换一个。它只监听本机，并拒绝其他网站发来的请求。项目清单和日志在 `~/.local/state/doc-review/`。
+- **服务**：全机共用一个，`round` 按需自动启动，更新代码后自己重启。`http://localhost:28765` 列出所有项目的审阅；端口被占用时用环境变量 `DOC_REVIEW_PORT` 换一个。同一个 Tailscale 网络里的设备用 `http://<机器名>:28765` 打开，功能相同，不用登录；其他来源的连接和其他网站发来的请求都会拒绝。项目清单和日志在 `~/.local/state/doc-review/`。
 
 需要 Python 3.10+，pandoc 随包自带。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
 

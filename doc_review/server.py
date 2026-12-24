@@ -1,15 +1,18 @@
-"""The review pages. Listens on this computer only."""
+"""The review pages, for this computer and the others in its Tailscale network."""
 import json
 import os
+import re
 import threading
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 from . import service, store
 
 WEB = Path(__file__).parent / "web"
+CLIENTS = [ip_network("127.0.0.0/8"), ip_network("100.64.0.0/10")]  # this computer, Tailscale
 TYPES = {".js": "text/javascript", ".css": "text/css"}
 
 
@@ -76,13 +79,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def local(self):
-        # Other sites must not reach the reviews through the browser
+    def allowed(self):
+        client = ip_address(self.client_address[0])
+        # Other sites must not reach the reviews through the browser, not even with a domain that
+        # points here. So the address is an IP, a bare computer name or a Tailscale name.
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
         origin = self.headers.get("Origin")
-        ok = host in ("localhost", "127.0.0.1") and (not origin or origin == f"http://{self.headers['Host']}")
+        ok = (any(client in n for n in CLIENTS) and re.fullmatch(r"[\d.]+|[\w-]+|[\w.-]+\.ts\.net", host)
+              and (not origin or origin == f"http://{self.headers['Host']}"))
         if not ok:
-            self.out(403, '{"error":"local use only"}')
+            self.out(403, '{"error":"not allowed from here"}')
         return ok
 
     def state_file(self, project, name):
@@ -91,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         return f if f and f.is_file() and f.parent.parent == root else None
 
     def do_GET(self):
-        if not self.local():
+        if not self.allowed():
             return
         parts = self.path.split("?")[0].strip("/").split("/")
         if parts == [""]:
@@ -110,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
         self.out(404, '{"error":"not found"}')
 
     def do_POST(self):
-        if not self.local():
+        if not self.allowed():
             return
         parts = self.path.strip("/").split("/")
         f = self.state_file(*parts[1:3]) if len(parts) == 4 and parts[0] == "act" else None
@@ -131,7 +137,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # there it lets two servers share the port
 
     def __init__(self, port):
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__(("0.0.0.0", port), Handler)
         self.code = self.seen = service.stamp()
 
     def service_actions(self):
