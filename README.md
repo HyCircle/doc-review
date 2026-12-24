@@ -4,7 +4,7 @@
 
 ## 安装
 
-装了 [ai-workflow](https://github.com/HyCircle/ai-workflow) 的，运行 `weft add doc-review`，命令和技能一起装好，更新时重跑。
+装了 [weft](https://github.com/HyCircle/weft) 的，运行 `weft add doc-review`，命令和技能一起装好，更新时重跑。
 
 单独安装，更新时也重跑这几行（第一行会重新安装）：
 
