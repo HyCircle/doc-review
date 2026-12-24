@@ -1,6 +1,6 @@
 # doc-review
 
-在本地网页上审阅 `.md`、`.Rmd` 和 `.html` 文档，供人和 agent 一起改稿。任何能运行命令的 agent 都能用，做法见 `doc_review/skill/SKILL.md`。
+在本地网页上审阅 `.md`、`.Rmd`、`.tex` 和 `.html` 文档，供人和 agent 一起改稿。任何能运行命令的 agent 都能用，做法见 `doc_review/skill/SKILL.md`。
 
 ## 安装
 
@@ -30,11 +30,12 @@ for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d
 - **接受**：每处改动都对应至少一条评论，对应的评论全部关闭就算接受，重新打开则恢复标记。
 - **接受的单位**：一个段落、一个列表项或表格的一行。有跨行单元格的表格整张算一处。
 - **样式**：`.html` 自带的 `<style>` 会沿用，只作用于正文；外部样式表不载入。
+- **LaTeX**：`.tex` 给主文件，`\input` 的内容和参考文献一起显示。章节、公式、图表和文献的编号顺延不算改动，引用换了对象才算。转换器不认识的命令和没转成的图用红色虚线框出，命令行也会列出。页面只供审阅，不是 PDF 的版式。
 - **一条评论管多处改动**：完整卡片停在其中一处，其余各处放一张小卡。点小卡、点改动或用卡片上的箭头，卡片就移过去。
 - **夜间模式**：默认跟随系统，顶栏的按钮可以切换，选择会记住。文档自带颜色时正文保持白底，除非它的样式声明了深色（`color-scheme: light dark` 或 `prefers-color-scheme: dark`）。
 - **存储**：项目有 `.workflow/` 时存在 `.workflow/review/`，否则存在 `.doc-review/`，两处都自带忽略规则，不进 git。每份文档一个 `state.json`。
 - **服务**：全机共用一个，`round` 按需自动启动，更新代码后自己重启。`http://localhost:28765` 列出所有项目的审阅；端口被占用时用环境变量 `DOC_REVIEW_PORT` 换一个。它只监听本机，并拒绝其他网站发来的请求。项目清单和日志在 `~/.local/state/doc-review/`。
 
-依赖 Python 3.10+ 和 pandoc，`.Rmd` 还需 R 与 knitr。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
+依赖 Python 3.10+ 和 pandoc，`.Rmd` 还需 R 与 knitr；`.tex` 还需 [`latexml_oxide`](https://github.com/dginev/latexml-oxide/releases)（下载后放进 `PATH`）和 TeX，显示 PDF 格式的图另需 ImageMagick、Ghostscript 与 MuPDF。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
 
 测试：`uv run --no-project --with filelock --with psutil --with pytest pytest -q`

@@ -1,0 +1,14 @@
+/* For pages made from .tex. No colours: they would switch the night mode off */
+cite{font-style:normal}
+.ltx_font_bold{font-weight:bold}.ltx_font_medium{font-weight:normal}.ltx_font_italic,.ltx_font_slanted{font-style:italic}.ltx_font_upright{font-style:normal}
+.ltx_font_smallcaps{font-variant:small-caps}.ltx_font_typewriter{font-family:Consolas,Menlo,monospace;font-size:.92em;font-style:normal}.ltx_font_sansserif{font-family:sans-serif}
+.ltx_title_abstract{font-size:17px}figcaption{margin-top:8px}.ltx_graphics{height:auto}
+.ltx_align_left{text-align:left}.ltx_align_center{text-align:center}.ltx_align_right{text-align:right}
+/* Equation in the middle, number on the right */
+.ltx_eqn_table{width:100%}.ltx_eqn_table td{border:0;padding:4px 0;vertical-align:middle}.ltx_eqn_center_padleft,.ltx_eqn_center_padright{width:50%}
+/* Entries bring their own marker */
+li.ltx_item,li.ltx_bibitem{list-style:none}.ltx_item>.ltx_tag{float:left;min-width:22px;margin:3px 6px 0 -28px}.ltx_bibitem>.ltx_tag{display:block}
+/* Each line of code is a box of its own */
+.ltx_verbatim.ltx_inline-block,.ltx_listingline{display:block;white-space:pre-wrap;font-family:Consolas,Menlo,monospace;font-size:13.5px;line-height:1.5;background:inherit}
+/* What the converter could not read */
+.ltx_ERROR,.ltx_missing_image{outline:2px dashed red;outline-offset:2px}

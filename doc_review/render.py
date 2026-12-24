@@ -1,7 +1,8 @@
-"""Turn .md, .Rmd and .html files into plain HTML with MathML and embedded images."""
+"""Turn .md, .Rmd, .tex and .html files into plain HTML with MathML and embedded images."""
 import base64
 import mimetypes
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 TEMPLATE = "$if(title)$<h1>$title$</h1>$endif$\n$body$\n"
+CSS = Path(__file__).parent / "web" / "latex.css"
 KNIT = """a <- commandArgs(TRUE)
 if (nzchar(a[4])) eval(parse(text = a[4]), globalenv())
 knitr::opts_knit$set(root.dir = dirname(a[1]), base.dir = a[3])
@@ -74,6 +76,39 @@ def _tex_spans(html, tmp):
     return re.sub(pat, lambda _: next(maths), html, flags=re.S)
 
 
+def _latex(doc, tmp):
+    """Convert in two steps: only the XML in between knows the \\label and citation keys."""
+    xml, html, log = tmp / "doc.xml", tmp / "doc.html", tmp / "doc.log"
+    if not shutil.which("latexml_oxide"):
+        sys.exit("a .tex file needs latexml_oxide: https://github.com/dginev/latexml-oxide/releases")
+    problems = []
+    for args in ([doc.name, "--post"], [str(xml), "--whatsin=xml", "--embed"]):
+        out = xml if args[0] == doc.name else html
+        r = subprocess.run(["latexml_oxide", *args, f"--destination={out}", f"--log={log}"], cwd=doc.parent,
+                           capture_output=True, encoding="utf-8", errors="replace")
+        problems += re.findall(r"^(?:Error|Fatal):.*", r.stdout + r.stderr, re.M)
+        listed = "\n".join(p[:300] for p in dict.fromkeys(problems))
+        if r.returncode:
+            sys.exit(f"latexml_oxide failed:\n{listed or r.stderr[-3000:]}")
+    if listed:
+        print(f"warning: not everything could be converted:\n{listed}", file=sys.stderr)
+    # Ids follow the numbering. Under their keys, links change only when they lead elsewhere
+    names = {}
+    for tag in re.findall(r"<[^/!?][^>]*>", xml.read_text(encoding="utf-8")):
+        a = dict(re.findall(r'([\w:]+)="([^"]*)"', tag))
+        name = a.get("labels", "").split(" ")[0] or tag.startswith("<bibitem") and a.get("key")
+        if name and "xml:id" in a:
+            names[a["xml:id"]] = name
+    text = html.read_text(encoding="utf-8")
+    # As an image an SVG cannot run code, so the page keeps it
+    text = re.sub(r'<object type="image/svg\+xml" data=("[^"]*"[^>]*?)/?>(?:\s*</object>)?', r"<img src=\1>", text)
+    # Not in the PDF, and full of section numbers: link titles and the "Cited by" of each reference
+    text = re.sub(r'(<a\b[^>]*?\shref="#[^"]*")\s+title="[^"]*"', r"\1", text)
+    text = re.sub(r'<span class="ltx_bibblock ltx_bib_cited">.*?</span>\s*(?=</li>)', "", text, flags=re.S)
+    text = re.sub(r'(\s(?:id="|href="#))([^"]*)"', lambda m: f'{m[1]}{names.get(m[2], m[2])}"', text)
+    return f"<style>{CSS.read_text(encoding='utf-8')}</style>\n{text}"
+
+
 def render(doc, setup=""):
     doc = Path(doc).resolve()
     ext = doc.suffix.lower()
@@ -85,6 +120,8 @@ def render(doc, setup=""):
             html = _pandoc((tmp / "out.md").read_text(encoding="utf-8"), "markdown", tmp)
         elif ext == ".md":
             html = _markdown(doc.read_text(encoding="utf-8"), tmp)
+        elif ext == ".tex":
+            html = _latex(doc, tmp)
         elif ext in (".html", ".htm"):
             html = _tex_spans(doc.read_text(encoding="utf-8"), tmp)
         else:

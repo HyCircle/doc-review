@@ -18,6 +18,8 @@ HEAD = {"h1", "h2", "h3", "h4", "h5", "h6"}
 # Chinese and Japanese put no spaces between words, so each character counts as one
 CJK = "\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef"
 WORD = re.compile(rf"\s+|[{CJK}]|[^\s{CJK}]+")
+# 2, 2.1, 3a, A, B.4, iv
+NUMBER = re.compile(r"\b(?:\d+|[A-Z]|[ivxlc]+|[IVXLC]+)(?:\.\d+)*[a-z]?\b")
 
 
 class El:
@@ -204,8 +206,17 @@ def norm(s):
     return " ".join(s.split())
 
 
+def _unnumbered(el):
+    """A copy without the numbers LaTeX gives to headings, equations, captions and references."""
+    if "ltx_tag" in (el.attrs.get("class") or "").split() or el.tag == "a" and (el.attrs.get("href") or "").startswith("#") \
+            and "ltx_ref" in (el.attrs.get("class") or "").split():
+        return El(el.tag, el.attrs, [NUMBER.sub("#", el.text())])
+    return El(el.tag, el.attrs, [k if isinstance(k, str) else _unnumbered(k) for k in el.kids])
+
+
 def key(el):
-    """Equal keys mean no visible change. List numbers and ids do not count."""
+    """Equal keys mean no visible change. Automatic numbers and ids do not count."""
+    el = _unnumbered(el)
     return norm(re.sub(r'(<ol[^>]*?) start="\d+"', r"\1", re.sub(r'(<[^>]*?) id="[^"]*"', r"\1", el.html())))
 
 

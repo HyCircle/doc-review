@@ -414,3 +414,44 @@ def test_front_matter_is_shown_once_and_reviewed(tmp_path):
     # The same line can also be a rule between parts of the text
     f.write_text("---\n\n# Part\n\nNote: read this.\n\n---\n\nText.\n", encoding="utf-8")
     assert "Part" in render(f) and "read this" in render(f)
+
+
+TEX = r"""\documentclass{article}
+\begin{document}
+\section{One}\label{sec:one}
+\begin{equation}\label{eq:a} x = 1 \end{equation}
+\section{Two}\label{sec:two}
+\begin{equation}\label{eq:b} y = 2 \end{equation}
+Section~\ref{sec:two} uses~\ref{eq:b}.
+\end{document}
+"""
+
+
+@pytest.mark.skipif(not shutil.which("latexml_oxide"), reason="needs latexml_oxide")
+def test_tex_numbers_that_move_are_no_change(tmp_path):
+    f = tmp_path / "a.tex"
+
+    def texts(source):
+        f.write_text(source, encoding="utf-8")
+        state = store.first_round(f, first, "")
+        return [store.block_text(b) for b in store.next_round(state, render(f))]
+    f.write_text(TEX, encoding="utf-8")
+    first = render(f)
+    assert first.count("<math") == 2 and os.listdir(tmp_path) == ["a.tex"]
+    # Everything after the new section moves up by one
+    assert texts(TEX.replace(r"\section{One}", "\\section{New}\n\\section{One}")) == ["1 New"]
+    assert "Section 3 uses 2." in " ".join(b.text().replace("\u00a0", " ") for b in blocks(render(f)))
+    # Another target is a change, even where the text around it stays
+    assert texts(TEX.replace(r"\ref{sec:two}", r"\ref{sec:one}")) == ["Section 1 uses 2."]
+
+
+@pytest.mark.skipif(not (shutil.which("latexml_oxide") and shutil.which("mutool")), reason="needs latexml_oxide and mutool")
+def test_tex_shows_a_pdf_figure(tmp_path):
+    page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 90 90]/Contents 4 0 R>>"
+    draw = b"<</Length 21>>stream\n9 9 m 80 80 l S 9 9 m\nendstream"
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count 1/Kids[3 0 R]>>", page, draw]
+    (tmp_path / "p.pdf").write_bytes(b"%PDF-1.4\n" + b"".join(b"%d 0 obj%s endobj\n" % x for x in enumerate(parts, 1))
+                                     + b"trailer<</Root 1 0 R/Size 5>>\n%%EOF")
+    f = tmp_path / "a.tex"
+    f.write_text(r"\documentclass{article}\usepackage{graphicx}\begin{document}\includegraphics{p.pdf}\end{document}")
+    assert 'src="data:image/' in "".join(b.html() for b in blocks(render(f)))
