@@ -9,7 +9,7 @@
 单独安装，更新时也重跑这几行（第一行会重新安装）：
 
 ```sh
-uv tool install --reinstall ~/projects/doc-review
+uv tool install --reinstall git+https://github.com/HyCircle/doc-review
 skill=$(echo "$(uv tool dir)"/doc-review/lib/python*/site-packages/doc_review/skill)
 for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d/doc-review; done
 ```
