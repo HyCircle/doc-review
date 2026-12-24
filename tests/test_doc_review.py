@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import psutil
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -149,20 +150,20 @@ def doc(tmp_path):
     (tmp_path / ".git").mkdir()
     f = tmp_path / "docs" / "a.md"
     f.parent.mkdir()
-    f.write_text(DOC)
+    f.write_text(DOC, encoding="utf-8")
     cli.main(["round", str(f)])
     return f
 
 
 def load(doc):
-    return json.loads(cli.state_path(doc).read_text())
+    return json.loads(cli.state_path(doc).read_text(encoding="utf-8"))
 
 
 def run_round(doc, notes=None):
     args = ["round", str(doc)]
     if notes is not None:
         n = doc.parent / "notes.json"
-        n.write_text(json.dumps(notes))
+        n.write_text(json.dumps(notes), encoding="utf-8")
         args += ["--notes", str(n)]
     cli.main(args)
 
@@ -182,7 +183,7 @@ def shown(doc):
 
 def test_change_follows_its_comment(doc, capsys):
     user(doc, "comment", block=block(doc, "First"), quote="some words", text="reword")
-    doc.write_text(DOC.replace("some words", "other words"))
+    doc.write_text(DOC.replace("some words", "other words"), encoding="utf-8")
     run_round(doc, [{"thread": load(doc)["threads"][0]["id"], "reply": "done"}])
     s = load(doc)
     t = s["threads"][0]
@@ -201,7 +202,7 @@ def test_change_follows_its_comment(doc, capsys):
 
 
 def test_a_refused_round_gives_no_number(doc, capsys):
-    doc.write_text(DOC.replace("some words", "other words").replace("the same", "as it was"))
+    doc.write_text(DOC.replace("some words", "other words").replace("the same", "as it was"), encoding="utf-8")
     notes = [{"text": "clearer", "covers": [1]}]
     with pytest.raises(SystemExit):
         run_round(doc, notes)
@@ -213,9 +214,9 @@ def test_a_refused_round_gives_no_number(doc, capsys):
 
 
 def test_closing_accepts_only_what_was_on_screen(doc):
-    doc.write_text(DOC.replace("some words", "other words"))
+    doc.write_text(DOC.replace("some words", "other words"), encoding="utf-8")
     run_round(doc, [{"text": "why", "covers": [1]}])
-    doc.write_text(DOC.replace("some words", "third words"))
+    doc.write_text(DOC.replace("some words", "third words"), encoding="utf-8")
     run_round(doc)
     with pytest.raises(ValueError):
         user(doc, "resolve", thread="1", resolved=True, round=2)
@@ -226,7 +227,7 @@ def test_a_slow_round_does_not_bring_back_an_older_text(doc, monkeypatch):
     def slow(*a):
         html = render(*a)
         monkeypatch.setattr(cli, "render", render)
-        doc.write_text(DOC.replace("some words", "newer words"))
+        doc.write_text(DOC.replace("some words", "newer words"), encoding="utf-8")
         run_round(doc, [{"text": "why", "covers": [1]}])
         return html
     monkeypatch.setattr(cli, "render", slow)
@@ -243,18 +244,18 @@ def test_repeated_words_keep_their_place(doc, capsys):
 
 
 def test_unexplained_change_is_refused_and_nothing_is_saved(doc, capsys):
-    before = cli.state_path(doc).read_text()
-    doc.write_text(DOC.replace("y <- 2", "y <- 3").replace("- two item\n", ""))
+    before = cli.state_path(doc).read_text(encoding="utf-8")
+    doc.write_text(DOC.replace("y <- 2", "y <- 3").replace("- two item\n", ""), encoding="utf-8")
     with pytest.raises(SystemExit):
         run_round(doc)
     assert "2 of 2 changes to cover" in capsys.readouterr().out
-    assert cli.state_path(doc).read_text() == before
+    assert cli.state_path(doc).read_text(encoding="utf-8") == before
     run_round(doc, [{"text": "why", "covers": ["1-2"]}])
     assert len(shown(doc)) == 2
 
 
 def test_every_covering_thread_must_close(doc):
-    doc.write_text(DOC.replace("some words", "other words"))
+    doc.write_text(DOC.replace("some words", "other words"), encoding="utf-8")
     run_round(doc, [{"text": "why", "covers": [1]}])
     b = block(doc, "First")
     user(doc, "comment", block=b, quote="", text="not sure")
@@ -267,11 +268,11 @@ def test_every_covering_thread_must_close(doc):
 
 def test_leftover_and_accepted_changes_in_the_next_round(doc):
     v2 = DOC.replace("some words", "other words").replace("- two item\n", "").replace("y <- 2", "y <- 3")
-    doc.write_text(v2)
+    doc.write_text(v2, encoding="utf-8")
     run_round(doc, [{"text": "a", "covers": [1]}, {"text": "b", "covers": [2]}, {"text": "c", "covers": [3]}])
     ta, tb, tc = load(doc)["threads"]
     user(doc, "resolve", thread=tb["id"], resolved=True)
-    doc.write_text(v2.replace("other words", "plain words").replace("stays", "is"))
+    doc.write_text(v2.replace("other words", "plain words").replace("stays", "is"), encoding="utf-8")
     run_round(doc, [{"text": "d", "covers": [2]}])
     got = shown(doc)
     assert len(got) == 3
@@ -282,9 +283,9 @@ def test_leftover_and_accepted_changes_in_the_next_round(doc):
 
 
 def test_new_block_dropped_again_keeps_its_open_thread(doc):
-    doc.write_text(DOC + "\nA brand new ending.\n")
+    doc.write_text(DOC + "\nA brand new ending.\n", encoding="utf-8")
     run_round(doc, [{"text": "added", "covers": [1]}])
-    doc.write_text(DOC)
+    doc.write_text(DOC, encoding="utf-8")
     run_round(doc)
     s = load(doc)
     assert not shown(doc)
@@ -297,7 +298,7 @@ def test_deleted_row_stays_in_its_table(tmp_path):
     row = "<tr><td>{0}</td><td>value of {0}</td></tr>"
 
     def write(names, end="end"):
-        f.write_text("<style>td{color:red}</style><p>text</p><table>" + "".join(map(row.format, names)) + f"</table><p>{end}</p>")
+        f.write_text("<style>td{color:red}</style><p>text</p><table>" + "".join(map(row.format, names)) + f"</table><p>{end}</p>", encoding="utf-8")
     write("abc")
     cli.main(["round", str(f)])
     write("ac")
@@ -349,6 +350,12 @@ def test_projects_of_one_name_keep_their_own_pages(tmp_path):
     assert [service.register(d) for d in (a, b, a)] == ["app", "app-2", "app"]
 
 
+def serving(code):
+    """The services that run this code. A virtual environment on Windows adds a launcher of the same command, not counted."""
+    found = [p for p in psutil.process_iter(["cmdline"]) if "serve" in (c := p.info["cmdline"] or []) and str(code).replace("\\", "\\\\") in " ".join(c)]
+    return [p for p in found if p.ppid() not in {q.pid for q in found}] if os.name == "nt" else found
+
+
 def test_one_service_starts_for_all_and_takes_up_new_code(tmp_path):
     code = tmp_path / "code"
     shutil.copytree(Path(cli.__file__).parent, code / "doc_review", ignore=shutil.ignore_patterns("__pycache__"))
@@ -360,20 +367,21 @@ def test_one_service_starts_for_all_and_takes_up_new_code(tmp_path):
     for name in ("one", "two"):
         (tmp_path / name / ".git").mkdir(parents=True)
         docs.append(tmp_path / name / "a.md")
-        docs[-1].write_text("Text.\n")
+        docs[-1].write_text("Text.\n", encoding="utf-8")
     boot = [sys.executable, "-c", "from doc_review.cli import main; main()", "round"]
     base = f"http://localhost:{port}"
-    pid = None
     try:
-        runs = [subprocess.Popen([*boot, str(d)], env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True) for d in docs]
+        runs = [subprocess.Popen([*boot, str(d)], env=env, cwd=tmp_path, stdout=subprocess.PIPE, encoding="utf-8") for d in docs]
         assert [r.communicate()[0].splitlines()[-1] for r in runs] == [f"{base}/d/one/a.md", f"{base}/d/two/a.md"]
-        pids = subprocess.run(["pgrep", "-f", str(code)], capture_output=True, text=True).stdout.split()
-        assert len(pids) == 1
-        pid = int(pids[0])
+        for _ in range(50):  # the slower one of the two leaves
+            if len(serving(code)) == 1:
+                break
+            time.sleep(.1)
+        assert len(serving(code)) == 1
         css = code / "doc_review" / "web" / "page.css"
         server_py = code / "doc_review" / "server.py"
-        css.write_text("/* new */")
-        server_py.write_text(server_py.read_text().replace('"app":"doc-review"', '"app":"doc-review","new":1'))
+        css.write_text("/* new */", encoding="utf-8")
+        server_py.write_text(server_py.read_text(encoding="utf-8").replace('"app":"doc-review"', '"app":"doc-review","new":1'), encoding="utf-8")
         for _ in range(60):
             time.sleep(.1)
             try:
@@ -384,14 +392,14 @@ def test_one_service_starts_for_all_and_takes_up_new_code(tmp_path):
         assert "new" in request(f"{base}/about")[1]
         assert request(f"{base}/d/two/a.md")[0] == 200
     finally:
-        if pid:
-            os.kill(pid, 15)
+        for p in serving(code):
+            p.kill()
 
 
 @pytest.mark.skipif(not shutil.which("Rscript"), reason="needs R")
 def test_rmd_is_knitted(tmp_path):
     f = tmp_path / "a.Rmd"
-    f.write_text("---\ntitle: T\n---\n\nMath $x^2$.\n\n```{r}\nz + 1\nplot(1)\n```\n")
+    f.write_text("---\ntitle: T\n---\n\nMath $x^2$.\n\n```{r}\nz + 1\nplot(1)\n```\n", encoding="utf-8")
     cli.main(["round", str(f), "--setup", "z <- 41"])
     html = "".join(b["html"] for b in load(f)["blocks"])
     assert "42" in html and "<math" in html and "data:image/png;base64" in html
@@ -399,10 +407,10 @@ def test_rmd_is_knitted(tmp_path):
 
 def test_front_matter_is_shown_once_and_reviewed(tmp_path):
     f = tmp_path / "a.md"
-    f.write_text("---\nid: 1\ntitle: Name\nstatus: accepted\n---\n\n# Name\n\nText.\n")
+    f.write_text("---\nid: 1\ntitle: Name\nstatus: accepted\n---\n\n# Name\n\nText.\n", encoding="utf-8")
     html = render(f)
     assert html.count("<h1") == 1
     assert "status: accepted" in [" ".join(b.text().split()) for b in blocks(html)]
     # The same line can also be a rule between parts of the text
-    f.write_text("---\n\n# Part\n\nNote: read this.\n\n---\n\nText.\n")
+    f.write_text("---\n\n# Part\n\nNote: read this.\n\n---\n\nText.\n", encoding="utf-8")
     assert "Part" in render(f) and "read this" in render(f)

@@ -1,5 +1,6 @@
 """The review pages. Listens on this computer only."""
 import json
+import os
 import threading
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -127,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"  # there it lets two servers share the port
+
     def __init__(self, port):
         super().__init__(("127.0.0.1", port), Handler)
         self.code = self.seen = service.stamp()

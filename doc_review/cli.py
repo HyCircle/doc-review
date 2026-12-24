@@ -36,13 +36,16 @@ def cmd_round(a):
     if not Path(a.doc).is_file():
         sys.exit(f"no such file: {a.doc}")
     f = state_path(a.doc, must=False)
-    old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+    old = None
+    if f.exists():
+        with store.opened(f) as box:
+            old = box[0]
     html = render(a.doc, a.setup if a.setup is not None else (old or {}).get("setup", ""))
     notes = json.loads(Path(a.notes).read_text(encoding="utf-8")) if a.notes else []
     f.parent.mkdir(parents=True, exist_ok=True)
     ignore = f.parent.parent / ".gitignore"
     if not ignore.exists():
-        ignore.write_text("*\n")
+        ignore.write_text("*\n", encoding="utf-8")
     # Work on a copy: a refused round leaves the review as it was
     with store.opened(f, write=False) as box:
         s = box[0]
@@ -113,6 +116,13 @@ def cmd_serve(a):
             print(service.open_page(p.parent))
     except service.Unavailable as e:
         sys.exit(f"the page cannot be served: {e}")
+
+
+def entry():
+    """Output is UTF-8 everywhere. Windows would use a local encoding when an agent reads it through a pipe."""
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    main()
 
 
 def main(argv=None):

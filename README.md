@@ -4,7 +4,7 @@
 
 ## 安装
 
-装了 [ai-workflow](https://github.com/HyCircle/ai-workflow) 的，运行 `wf add doc-review`，命令和技能一起装好，更新时重跑。
+装了 [ai-workflow](https://github.com/HyCircle/ai-workflow) 的，运行 `weft add doc-review`，命令和技能一起装好，更新时重跑。
 
 单独安装，更新时也重跑这几行（第一行会重新安装）：
 
@@ -35,6 +35,6 @@ for d in ~/.claude/skills ~/.codex/skills; do mkdir -p $d && ln -sfn "$skill" $d
 - **存储**：项目有 `.workflow/` 时存在 `.workflow/review/`，否则存在 `.doc-review/`，两处都自带忽略规则，不进 git。每份文档一个 `state.json`。
 - **服务**：全机共用一个，`round` 按需自动启动，更新代码后自己重启。`http://localhost:28765` 列出所有项目的审阅；端口被占用时用环境变量 `DOC_REVIEW_PORT` 换一个。它只监听本机，并拒绝其他网站发来的请求。项目清单和日志在 `~/.local/state/doc-review/`。
 
-依赖 Python 3.10+ 和 pandoc，`.Rmd` 还需 R 与 knitr，没有 Python 第三方依赖。目前供单人使用。
+依赖 Python 3.10+ 和 pandoc，`.Rmd` 还需 R 与 knitr。支持 Linux、macOS 和 Windows，Windows 上用 `weft add` 安装，并先打开「开发者模式」。目前供单人使用。
 
-测试：`uv run --no-project --with pytest pytest -q`
+测试：`uv run --no-project --with filelock --with psutil --with pytest pytest -q`

@@ -20,14 +20,14 @@ knitr::knit(a[1], a[2], quiet = TRUE, envir = new.env(parent = globalenv()))
 
 
 def _run(cmd, **kw):
-    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", **kw)
     if r.returncode:
         sys.exit(f"{cmd[0]} failed:\n{r.stderr[-3000:]}")
     return r.stdout
 
 
 def _pandoc(text, src, tmp):
-    (tmp / "t.html").write_text(TEMPLATE)
+    (tmp / "t.html").write_text(TEMPLATE, encoding="utf-8")
     return _run(["pandoc", "-f", src, "-t", "html", "--mathml", "--wrap=none", "--standalone",
                  f"--template={tmp / 't.html'}", "--metadata=pagetitle:x"], input=text)
 
@@ -80,7 +80,7 @@ def render(doc, setup=""):
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         if ext == ".rmd":
-            (tmp / "knit.R").write_text(KNIT)
+            (tmp / "knit.R").write_text(KNIT, encoding="utf-8")
             _run(["Rscript", str(tmp / "knit.R"), str(doc), str(tmp / "out.md"), str(tmp), setup], cwd=doc.parent)
             html = _pandoc((tmp / "out.md").read_text(encoding="utf-8"), "markdown", tmp)
         elif ext == ".md":

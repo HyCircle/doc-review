@@ -1,6 +1,5 @@
 """One service per computer shows the reviews of all projects. Commands start it when it is not running."""
 import http.client
-import json
 import os
 import subprocess
 import sys
@@ -22,7 +21,10 @@ class Unavailable(Exception):
 def projects():
     """Review directories by the short name their pages go under."""
     f = HOME / "projects.json"
-    return {k: Path(v) for k, v in json.loads(f.read_text(encoding="utf-8"))["projects"].items()} if f.exists() else {}
+    if not f.exists():
+        return {}
+    with store.opened(f) as box:
+        return {k: Path(v) for k, v in box[0]["projects"].items()}
 
 
 def project(d):
@@ -76,11 +78,16 @@ def _command():
     return [sys.executable, "-c", boot, "serve", "--foreground"]
 
 
-def _start():
+def _spawn():
     HOME.mkdir(parents=True, exist_ok=True)
-    with open(HOME / "service.log", "w") as log:
-        # Its own session, so it outlives the agent that needed it first
-        subprocess.Popen(_command(), start_new_session=True, cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    # On its own, so it outlives the agent that needed it first
+    alone = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    with open(HOME / "service.log", "w", encoding="utf-8") as log:
+        subprocess.Popen(_command(), cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log, **alone)
+
+
+def _start():
+    _spawn()
     for _ in range(50):
         time.sleep(.1)
         if running():
@@ -104,4 +111,4 @@ def run():
         return  # another command was faster
     srv.serve_forever()
     srv.server_close()
-    os.execv(sys.executable, _command())
+    _spawn()

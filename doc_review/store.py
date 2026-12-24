@@ -1,5 +1,4 @@
 """Review state of one document: blocks, comment threads and rounds."""
-import fcntl
 import json
 import os
 import re
@@ -7,6 +6,8 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from filelock import FileLock
 
 from .htmldiff import HEAD, align, blocks, key, marked, norm, parse, styles
 
@@ -27,9 +28,9 @@ def slug_for(doc):
 
 @contextmanager
 def opened(path, write=False):
+    """All reads go through here too: on Windows a file that is open cannot be replaced."""
     path = Path(path)
-    with open(path.with_suffix(".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+    with FileLock(path.with_suffix(".lock")):
         state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
         box = [state]
         yield box
