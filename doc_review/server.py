@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 from . import service, store
 
 WEB = Path(__file__).parent / "web"
-TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
+TYPES = {".js": "text/javascript", ".css": "text/css"}
 
 
 def act(state, op, d):
@@ -50,7 +50,7 @@ def index():
                 s = box[0]
             yours, theirs = sum(map(store.for_user, s["threads"])), sum(map(store.for_agent, s["threads"]))
             chips = f'<span class="chip yours">{yours} 条等你</span>' * bool(yours) + f'<span class="chip">{theirs} 条等 agent</span>' * bool(theirs)
-            top = d.parents[1] if d.parent.name == ".workflow" else d.parent
+            top = service.project(d)
             path = str(Path(s["doc"]).relative_to(top)) if Path(s["doc"]).is_relative_to(top) else s["doc"]
             rows.append(f'<a href="/d/{quote(name)}/{quote(f.parent.name)}"><span>{escape(path)}</span>{chips}<small>第 {s["round"]} 轮</small></a>')
         if rows:

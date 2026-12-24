@@ -44,10 +44,8 @@ def _markdown(text, tmp):
     html = _pandoc(text[m.end():] if m else text, "markdown+lists_without_preceding_blankline", tmp)
     if not m:
         return html
-    title = next((v.strip("\"' ") for k, v in fields if k == "title"), "")
-    head = f"<h1>{escape(title)}</h1>\n" if title and "<h1" not in html else ""
     rows = "".join(f"<dt>{escape(k)}: </dt><dd>{escape(v)}</dd>" for k, v in fields)
-    return f'{head}<dl class="front-matter">{rows}</dl>\n{html}'
+    return f'<dl class="front-matter">{rows}</dl>\n{html}'
 
 
 def _embed(html, dirs):

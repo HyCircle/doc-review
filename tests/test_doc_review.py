@@ -403,8 +403,6 @@ def test_front_matter_is_shown_once_and_reviewed(tmp_path):
     html = render(f)
     assert html.count("<h1") == 1
     assert "status: accepted" in [" ".join(b.text().split()) for b in blocks(html)]
-    f.write_text("---\ntitle: Name\n---\n\nText.\n")
-    assert "<h1>Name</h1>" in render(f)
     # The same line can also be a rule between parts of the text
     f.write_text("---\n\n# Part\n\nNote: read this.\n\n---\n\nText.\n")
     assert "Part" in render(f) and "read this" in render(f)

@@ -423,7 +423,7 @@ function card(t) {
     d.append(by);
     if (editing === key) {
       const save = act(async () => { if (!await send('edit', {thread: t.id, index: i, text: x.value})) return false; stop(); return true; });
-      const stop = () => { editing = null; delete drafts[key]; drawCards(); };
+      const stop = () => { editing = null; delete drafts[key]; steady(draw); };
       const x = area(key, '修改评论', save, m.text), row = make('div', 'row');
       row.append(button('close', '取消修改', stop, 'plain', '取消'), button('check', '保存（Ctrl+Enter）', () => { if (x.value.trim()) save(); }, 'main', '保存'));
       d.append(x, row);
@@ -540,6 +540,8 @@ function light() {
     CSS.highlights.set('active', new Highlight(...act));
   }
 }
+// Where the text of a card is in the window
+const level = c => (c.dataset.away ? boxOf(c.dataset.b) : ranges[c.dataset.t] ?? boxOf(c.dataset.b))?.getBoundingClientRect().top;
 const GAP = 8;
 function place() {
   if (!S) return;
@@ -547,10 +549,7 @@ function place() {
   const cards = [...$('cards').children];
   if (!matchMedia('(max-width:1000px)').matches) {
     const top0 = $('cards').getBoundingClientRect().top;
-    const want = cards.map(c => {
-      const y = (c.dataset.away ? boxOf(c.dataset.b) : ranges[c.dataset.t] ?? boxOf(c.dataset.b))?.getBoundingClientRect().top;
-      return y === undefined ? 0 : y - top0;
-    });
+    const want = cards.map(c => (level(c) ?? top0) - top0);
     const tall = cards.map(c => c.offsetHeight);
     const idx = cards.map((_, i) => i).sort((a, b) => want[a] - want[b] || a - b);
     const pos = [...want], k = idx.findIndex(i => cards[i].dataset.t && cards[i].dataset.t === active);
@@ -578,8 +577,7 @@ function survey() {
     return {id, y: r.top + scrollY, h: r.height, x: Math.max(0, (r.left - box.left) / box.width), head: /^H[1-6]$/.test(tag),
       kind: !c.contains('pend') ? '' : c.contains('del') || u.querySelector(':scope > doc-body > .del:only-child') ? 'del' : 'ins'};
   });
-  const y = c => (c.dataset.away ? boxOf(c.dataset.b) : ranges[c.dataset.t] ?? boxOf(c.dataset.b))?.getBoundingClientRect().top;
-  land.pins = [...$('cards').children].filter(c => c.dataset.t && c.dataset.t !== 'new').map(c => ({t: get(c.dataset.t), y: (y(c) ?? 0) + scrollY}));
+  land.pins = [...$('cards').children].filter(c => c.dataset.t && c.dataset.t !== 'new').map(c => ({t: get(c.dataset.t), y: (level(c) ?? 0) + scrollY}));
 }
 const INK = {
   light: {line: '#c3c8d0', head: '#7b8390', ins: '#3aa35c', del: '#d9584a', pin: '#d08700', rest: '#a3abb7', band: '#f0a50040', view: '#5a6b8522', edge: '#5a6b8566'},

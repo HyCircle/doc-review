@@ -25,6 +25,11 @@ def projects():
     return {k: Path(v) for k, v in json.loads(f.read_text(encoding="utf-8"))["projects"].items()} if f.exists() else {}
 
 
+def project(d):
+    """The folder a review directory belongs to."""
+    return d.parents[1] if d.parent.name == ".workflow" else d.parent
+
+
 def register(d):
     """A project keeps its name, so links to its pages stay valid."""
     d = Path(d).resolve()
@@ -35,7 +40,7 @@ def register(d):
             box[0] = box[0] or {"projects": {}}
             known = box[0]["projects"]
             if str(d) not in known.values():
-                top, n = d.parents[1].name if d.parent.name == ".workflow" else d.parent.name, 1
+                top, n = project(d).name, 1
                 while (name := top if n == 1 else f"{top}-{n}") in known:
                     n += 1
                 known[name] = str(d)
@@ -47,15 +52,12 @@ def running():
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
         c.request("GET", "/about")
-        about = json.loads(c.getresponse().read())
-    except (OSError, http.client.HTTPException, ValueError):
-        about = None
-    else:
-        if about.get("app") == "doc-review":
-            return True
-    if about is not None:
+        about = c.getresponse().read()
+    except (OSError, http.client.HTTPException):
+        return False
+    if b'"app":"doc-review"' not in about:
         raise Unavailable(f"port {PORT} is taken by another program, DOC_REVIEW_PORT sets a different one")
-    return False
+    return True
 
 
 def open_page(review=None):
